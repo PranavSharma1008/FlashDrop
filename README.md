@@ -7,12 +7,19 @@ The result is FlashDrop, a browser-based peer-to-peer file sharing prototype bui
 💡 What FlashDrop can do
 
 ✅ Direct IP-to-IP file transfers
+
 ✅ Browser-based interface (no desktop app required)
+
 ✅ Drag & Drop & Multi-file upload support
+
 ✅ Real-time transfer progress, speed, and ETA
+
 ✅ 1 MB chunked file transfer for reliable large-file sharing
+
 ✅ Streaming downloads to reduce memory usage
+
 ✅ Allow/Deny peer authorization
+
 ✅ Automatic cleanup after successful transfers
 
 🛠 Tech Stack

@@ -543,6 +543,15 @@ class TransferManager:
                 transfer["speed_mbps"] = (transfer["bytes_total"] / elapsed) / (1024 * 1024)
                 transfer["eta_seconds"] = 0
 
+    def get_outbox_file(self, file_id: str) -> dict | None:
+        with self._lock:
+            info = self.uploaded_files.get(file_id)
+            if not info:
+                return None
+            if not Path(info["stored_path"]).is_file():
+                return None
+            return dict(info)
+
     def remove_outbox_file(self, file_id: str) -> bool:
         with self._lock:
             file_info = self.uploaded_files.get(file_id)

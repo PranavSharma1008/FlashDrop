@@ -98,18 +98,21 @@ function fmtBytes(bytes) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-const DOWNLOADS_SAVED_MESSAGE = "The File Saved In Your Downloads";
-const DOWNLOADS_SAVED_MULTI_MESSAGE = "The Files Saved In Your Downloads";
+function triggerDownload(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
 
-async function saveInboxFileToDownloads(filename) {
-  const response = await fetch(
-    `/api/save-to-downloads/${encodeURIComponent(filename)}`,
-    { method: "POST" },
-  );
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.ok) {
-    throw new Error(data.error || `Failed to save ${filename}`);
-  }
+function saveInboxFileToDownloads(filename) {
+  triggerDownload(`/download/${encodeURIComponent(filename)}`);
+}
+
+function saveOutboxFileToDownloads(fileId) {
+  triggerDownload(`/download-outbox/${encodeURIComponent(fileId)}`);
 }
 
 function normalizePercent(value) {
@@ -269,11 +272,31 @@ function renderOutbox() {
       else state.selected.delete(file.file_id);
     });
 
-    const label = document.createElement("span");
-    label.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    const link = document.createElement("a");
+    link.href = "#";
+    link.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveOutboxFileToDownloads(file.file_id);
+    });
+    const isDarkMode = document.body.classList.contains('dark-mode');
+    if (isDarkMode) {
+      link.style.color = '#ffffff';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    } else {
+      link.style.color = '#000000';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    }
 
     fileInfo.appendChild(cb);
-    fileInfo.appendChild(label);
+    fileInfo.appendChild(link);
 
     if (file.status === "uploading") {
       const statusPill = document.createElement("span");
@@ -340,15 +363,10 @@ function renderInbox(files) {
     const link = document.createElement("a");
     link.href = "#";
     link.textContent = `${file.name} (${fmtBytes(file.size)})`;
-    link.addEventListener("click", async (e) => {
+    link.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      try {
-        await saveInboxFileToDownloads(file.name);
-        Toast.success(DOWNLOADS_SAVED_MESSAGE);
-      } catch (err) {
-        Toast.error(`Failed to save file: ${err.message}`);
-      }
+      saveInboxFileToDownloads(file.name);
     });
     
     // Force correct colors with inline styles
@@ -673,29 +691,14 @@ function toggleSelectAllInbox() {
   renderInbox(state.inboxFiles);
 }
 
-async function downloadSelectedInbox() {
+function downloadSelectedInbox() {
   const files = [...state.selectedInbox];
   if (!files.length) {
     Toast.error("Select at least one file to download.");
     return;
   }
-
-  try {
-    for (let i = 0; i < files.length; i += 1) {
-      await saveInboxFileToDownloads(files[i]);
-      if (i < files.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-    }
-
-    Toast.success(
-      files.length === 1
-        ? DOWNLOADS_SAVED_MESSAGE
-        : DOWNLOADS_SAVED_MULTI_MESSAGE,
-    );
-  } catch (err) {
-    Toast.error(`Failed to save files: ${err.message}`);
-  }
+  files.forEach(saveInboxFileToDownloads);
+  Toast.success(`Downloading ${files.length} file(s)`);
 }
 
 async function uploadSelected(files) {

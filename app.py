@@ -165,46 +165,6 @@ def contact_page():
     )
 
 
-def _downloads_dir() -> Path:
-    return Path.home() / "Downloads"
-
-
-def _unique_download_path(filename: str) -> Path:
-    downloads_dir = _downloads_dir()
-    downloads_dir.mkdir(parents=True, exist_ok=True)
-    dest = downloads_dir / filename
-    if not dest.exists():
-        return dest
-
-    stem = Path(filename).stem
-    suffix = Path(filename).suffix
-    counter = 2
-    while True:
-        candidate = downloads_dir / f"{stem} ({counter}){suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
-
-
-@app.post("/api/save-to-downloads/<path:filename>")
-def save_to_downloads(filename: str):
-    safe_name = os.path.basename(filename)
-    incoming = transfer_manager.get_incoming_file(safe_name)
-    if not incoming:
-        return jsonify({"ok": False, "error": "File not found"}), 404
-
-    source = Path(incoming["stored_path"])
-    if not source.exists() or not source.is_file():
-        return jsonify({"ok": False, "error": "File not found"}), 404
-
-    try:
-        dest = _unique_download_path(safe_name)
-        shutil.copy2(source, dest)
-        return jsonify({"ok": True, "filename": dest.name, "path": str(dest)})
-    except OSError as e:
-        return jsonify({"ok": False, "error": f"Could not save to Downloads: {e}"}), 500
-
-
 @app.get("/download/<path:filename>")
 def download_file(filename: str):
     safe_name = os.path.basename(filename)
@@ -218,6 +178,57 @@ def download_file(filename: str):
 
     file_size = file_path.stat().st_size
     
+    content_type = "application/octet-stream"
+    if safe_name.lower().endswith(('.txt', '.md', '.py', '.js', '.html', '.css', '.json', '.xml')):
+        content_type = "text/plain"
+    elif safe_name.lower().endswith(('.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp')):
+        content_type = "image/jpeg"
+    elif safe_name.lower().endswith(('.mp4', '.avi', '.mkv', '.mov')):
+        content_type = "video/mp4"
+    elif safe_name.lower().endswith(('.mp3', '.wav', '.flac')):
+        content_type = "audio/mpeg"
+    elif safe_name.lower().endswith(('.pdf',)):
+        content_type = "application/pdf"
+    elif safe_name.lower().endswith(('.zip', '.rar', '.7z', '.tar', '.gz')):
+        content_type = "application/zip"
+
+    def generate():
+        with file_path.open("rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+
+    response = Response(
+        stream_with_context(generate()),
+        content_type=content_type,
+        headers={
+            "Content-Disposition": f"attachment; filename={safe_name}",
+            "Content-Length": str(file_size),
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Accel-Buffering": "no",
+            "Accept-Ranges": "none",
+        },
+    )
+    return response
+
+
+@app.get("/download-outbox/<file_id>")
+def download_outbox_file(file_id: str):
+    outbox_file = transfer_manager.get_outbox_file(file_id)
+    if not outbox_file:
+        return jsonify({"error": "File not found"}), 404
+
+    file_path = Path(outbox_file["stored_path"])
+    if not file_path.exists() or not file_path.is_file():
+        return jsonify({"error": "File not found"}), 404
+
+    safe_name = outbox_file["name"]
+    file_size = file_path.stat().st_size
+
     content_type = "application/octet-stream"
     if safe_name.lower().endswith(('.txt', '.md', '.py', '.js', '.html', '.css', '.json', '.xml')):
         content_type = "text/plain"

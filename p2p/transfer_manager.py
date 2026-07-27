@@ -371,33 +371,78 @@ class TransferManager:
         started = time.time()
 
         try:
-            for index, file_meta in enumerate(files, start=1):
-                if self.is_transfer_cancelled(transfer_id):
-                    raise TransferCancelled("Transfer cancelled by user.")
+            with socket.create_connection((target_ip, tcp_port), timeout=CONNECTION_TIMEOUT) as conn:
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
+                conn.settimeout(TRANSFER_TIMEOUT)
 
-                file_size = file_meta["size"]
-                with self._lock:
-                    t = self.transfers[transfer_id]
-                    t["current_file_name"] = file_meta["name"]
-                    t["current_file_size"] = file_size
-                    t["current_file_index"] = index
+                files_payload = [{"name": f["name"], "size": f["size"]} for f in files]
+                _send_json_line(
+                    conn,
+                    {
+                        "type": "session_start",
+                        "pin": pin,
+                        "files": files_payload,
+                    },
+                )
+                response = _recv_json_line(conn)
+                if not response.get("ok"):
+                    raise RuntimeError(response.get("error", "Receiver rejected transfer."))
 
-                with socket.create_connection((target_ip, tcp_port), timeout=CONNECTION_TIMEOUT) as conn:
-                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
-                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
-                    conn.settimeout(TRANSFER_TIMEOUT)
+                for index, file_meta in enumerate(files, start=1):
+                    if self.is_transfer_cancelled(transfer_id):
+                        raise TransferCancelled("Transfer cancelled by user.")
 
-                    total_sent = self._send_single_file(
-                        transfer_id,
+                    file_path = Path(file_meta["stored_path"])
+                    file_size = file_meta["size"]
+
+                    with self._lock:
+                        t = self.transfers[transfer_id]
+                        t["current_file_name"] = file_meta["name"]
+                        t["current_file_size"] = file_size
+                        t["current_file_index"] = index
+
+                    num_chunks = (file_size + CHUNK_SIZE - 1) // CHUNK_SIZE if file_size > 0 else 1
+                    _send_json_line(
                         conn,
-                        file_meta,
-                        index,
-                        len(files),
-                        total_sent,
-                        started,
+                        {
+                            "type": "file_start",
+                            "name": file_meta["name"],
+                            "size": file_size,
+                            "num_chunks": num_chunks,
+                            "chunk_size": CHUNK_SIZE,
+                        },
                     )
 
-            # Cleanup temp outbox files after transfer end
+                    chunk_index = 0
+                    if file_size > 0:
+                        with file_path.open("rb") as fh:
+                            while True:
+                                if self.is_transfer_cancelled(transfer_id):
+                                    raise TransferCancelled("Transfer cancelled by user.")
+
+                                chunk_data = fh.read(CHUNK_SIZE)
+                                if not chunk_data:
+                                    break
+
+                                if not _send_chunk_with_retry(conn, chunk_data, chunk_index):
+                                    raise RuntimeError(f"Failed to send chunk {chunk_index} for {file_meta['name']}")
+
+                                total_sent += len(chunk_data)
+                                self._update_progress(transfer_id, total_sent, time.time() - started)
+                                chunk_index += 1
+
+                    # Send end of file marker
+                    conn.sendall(struct.pack("!II", 0xFFFFFFFF, 0))
+                    ack = _recv_json_line(conn)
+                    if not ack.get("ok"):
+                        raise RuntimeError(ack.get("error", f"Receiver error on {file_meta['name']}"))
+
+                # Send end of session marker
+                _send_json_line(conn, {"type": "session_end"})
+                _recv_json_line(conn)
+
+            # Cleanup temp outbox files after transfer completes
             self._cleanup_outbox_files(files)
 
             with self._lock:
@@ -422,7 +467,6 @@ class TransferManager:
             self._cleanup_outbox_files(files)
 
     def receive_files_from_peer(self, conn: socket.socket, peer_ip: str) -> None:
-        # Optimize socket buffers
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
         conn.settimeout(TRANSFER_TIMEOUT)
@@ -441,7 +485,10 @@ class TransferManager:
         _send_json_line(conn, {"ok": True})
 
         transfer_id = str(uuid.uuid4())
-        total_expected = sum(int(f.get("size", 0)) for f in session.get("files", []))
+        session_files = session.get("files", [])
+        total_expected = sum(int(f.get("size", 0)) for f in session_files)
+        total_bytes_received = 0
+
         with self._lock:
             self.receiving_transfers[transfer_id] = {
                 "id": transfer_id,
@@ -454,7 +501,7 @@ class TransferManager:
                 "bytes_received": 0,
                 "speed_mbps": 0.0,
                 "eta_seconds": None,
-                "files": [{"name": f.get("name"), "size": int(f.get("size", 0))} for f in session.get("files", [])],
+                "files": [{"name": f.get("name"), "size": int(f.get("size", 0))} for f in session_files],
                 "error": "",
                 "cancelled": False,
             }
@@ -474,30 +521,29 @@ class TransferManager:
 
                 file_name = os.path.basename(msg["name"])
                 expected_size = int(msg["size"])
-                expected_checksum = msg.get("checksum", "")
-                num_chunks = int(msg.get("num_chunks", (expected_size + CHUNK_SIZE - 1) // CHUNK_SIZE))
                 written_bytes = 0
-                hasher = hashlib.sha256()
                 temp_path = TMP_DIR / f"{uuid.uuid4()}_{file_name}.part"
 
                 try:
                     with temp_path.open("wb") as fh:
-                        while written_bytes < expected_size:
-                            if self.is_transfer_cancelled(transfer_id):
-                                raise TransferCancelled("Receiving cancelled by user.")
+                        if expected_size > 0:
+                            while written_bytes < expected_size:
+                                if self.is_transfer_cancelled(transfer_id):
+                                    raise TransferCancelled("Receiving cancelled by user.")
 
-                            chunk_index, chunk, success = _recv_chunk_with_retry(conn)
-                            if not success:
-                                raise RuntimeError(f"Failed to receive chunk {written_bytes // CHUNK_SIZE}")
-                            if chunk_index == 0xFFFFFFFF and len(chunk) == 0:
-                                break
+                                chunk_index, chunk, success = _recv_chunk_with_retry(conn)
+                                if not success:
+                                    raise RuntimeError(f"Failed to receive chunk for {file_name}")
+                                if chunk_index == 0xFFFFFFFF and len(chunk) == 0:
+                                    break
 
-                            fh.write(chunk)
-                            hasher.update(chunk)
-                            written_bytes += len(chunk)
-                            self._update_receiving_progress(transfer_id, peer_ip, file_name, written_bytes, expected_size)
-                            self._update_receiving_transfer(transfer_id, written_bytes)
+                                fh.write(chunk)
+                                written_bytes += len(chunk)
+                                total_bytes_received += len(chunk)
+                                self._update_receiving_progress(transfer_id, peer_ip, file_name, written_bytes, expected_size)
+                                self._update_receiving_transfer(transfer_id, total_bytes_received)
 
+                        # Read EOF marker
                         header = _recv_exact(conn, 8)
                         eof_index, eof_length = struct.unpack("!II", header)
                         if eof_index != 0xFFFFFFFF or eof_length != 0:
@@ -508,17 +554,14 @@ class TransferManager:
                             f"Size mismatch for {file_name}: expected {expected_size}, got {written_bytes}"
                         )
 
-                    actual_checksum = hasher.hexdigest()
-                    if expected_checksum and actual_checksum != expected_checksum:
-                        raise RuntimeError(f"Checksum mismatch for {file_name}")
-
-                    final_metadata = self._register_incoming_file(peer_ip, file_name, temp_path, expected_size)
-                    # Keep file in temp storage until user downloads or deletes.
+                    self._register_incoming_file(peer_ip, file_name, temp_path, expected_size)
+                    _send_json_line(conn, {"ok": True})
 
                 except Exception as e:
                     if temp_path.exists():
                         temp_path.unlink()
-                    raise RuntimeError(f"Failed to receive {file_name}: {str(e)}")
+                    _send_json_line(conn, {"ok": False, "error": str(e)})
+                    raise
 
         except Exception as exc:
             with self._lock:
@@ -538,6 +581,10 @@ class TransferManager:
             if transfer:
                 transfer["status"] = "completed"
                 transfer["ended_at"] = time.time()
+                transfer["bytes_received"] = transfer["bytes_total"]
+                elapsed = max(transfer["ended_at"] - transfer["started_at"], 0.001)
+                transfer["speed_mbps"] = (transfer["bytes_total"] / elapsed) / (1024 * 1024)
+                transfer["eta_seconds"] = 0
                 transfer["bytes_received"] = transfer["bytes_total"]
                 elapsed = max(transfer["ended_at"] - transfer["started_at"], 0.001)
                 transfer["speed_mbps"] = (transfer["bytes_total"] / elapsed) / (1024 * 1024)
@@ -577,3 +624,48 @@ class TransferManager:
                     del self.incoming_files[file_id]
                     return True
         return False
+
+    def clear_all_outbox(self) -> int:
+        count = 0
+        with self._lock:
+            for file_id, file_info in list(self.uploaded_files.items()):
+                stored_path = Path(file_info["stored_path"])
+                if stored_path.exists() and stored_path.is_file():
+                    try:
+                        stored_path.unlink()
+                        count += 1
+                    except OSError:
+                        pass
+                del self.uploaded_files[file_id]
+        self.purge_temp_storage()
+        return count
+
+    def purge_temp_storage(self) -> int:
+        """Purge any orphan or unreferenced temporary files from TMP_DIR to free up Mac disk storage."""
+        reclaimed_bytes = 0
+        with self._lock:
+            active_paths = set()
+            for meta in self.uploaded_files.values():
+                try:
+                    active_paths.add(Path(meta["stored_path"]).resolve())
+                except Exception:
+                    pass
+            for meta in self.incoming_files.values():
+                try:
+                    active_paths.add(Path(meta["stored_path"]).resolve())
+                except Exception:
+                    pass
+
+        try:
+            for p in TMP_DIR.glob("*"):
+                if p.is_file():
+                    try:
+                        resolved = p.resolve()
+                        if resolved not in active_paths:
+                            reclaimed_bytes += p.stat().st_size
+                            p.unlink()
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        return reclaimed_bytes

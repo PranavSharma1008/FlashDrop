@@ -152,7 +152,7 @@ Complete with:
 
 - ✅ Credit to "Pranav Sharma"
 - ✅ GitHub Link: https://github.com/PranavSharma1008
-- ✅ LinkedIn Link: https://www.linkedin.com/in/pranav-sharma-205a7a396/
+- ✅ LinkedIn Link: https://www.linkedin.com/in/pranavsharma1008
 - ✅ Email Link: pranav2410991479@gmail.com
 - ✅ All links open in NEW TAB (target="\_blank")
 - ✅ Styled social links with hover animations

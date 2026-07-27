@@ -12,6 +12,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request, Response, stream_with_context
 
 from p2p.config import APP_HOST, APP_PORT, TMP_DIR, TCP_HOST, TCP_PORT
+from p2p.exporter import create_pdf_document, create_zip_archive
 from p2p.network import get_all_local_ips, get_local_ip
 from p2p.tcp_server import TCPReceiverServer
 from p2p.transfer_manager import TransferManager
@@ -70,35 +71,96 @@ def update_settings():
 
 @app.post("/api/connect")
 def connect_peer():
-    data = request.get_json(force=True)
-    peer_ip = str(data.get("peer_ip", "")).strip()
-    app_port = int(data.get("app_port", APP_PORT))
-    tcp_port = int(data.get("tcp_port", TCP_PORT))
-    if not peer_ip:
-        return jsonify({"ok": False, "error": "Peer IP is required."}), 400
-
-    # First check HTTP connectivity
-    url = f"http://{peer_ip}:{app_port}/api/local-info"
     try:
-        with urllib.request.urlopen(url, timeout=5.0) as response:  # noqa: S310
+        data = request.get_json(force=True) or {}
+    except Exception:
+        data = {}
+
+    raw_ip = str(data.get("peer_ip") or data.get("ip") or "").strip()
+    app_port = int(data.get("app_port") or APP_PORT)
+    tcp_port = int(data.get("tcp_port") or TCP_PORT)
+
+    if not raw_ip:
+        return jsonify({"ok": False, "error": "Peer IP address is required."}), 400
+
+    # Clean IP address if user pasted full http://192.168.1.8:5000 URL
+    clean_ip = raw_ip
+    if "://" in clean_ip:
+        clean_ip = clean_ip.split("://")[1]
+    clean_ip = clean_ip.split("/")[0]
+
+    # Extract custom port if user passed 192.168.1.8:5001
+    if ":" in clean_ip:
+        parts = clean_ip.split(":")
+        clean_ip = parts[0]
+        try:
+            app_port = int(parts[1])
+        except ValueError:
+            pass
+
+    if not clean_ip:
+        return jsonify({"ok": False, "error": "Invalid Peer IP address format."}), 400
+
+    # Test HTTP connectivity to peer
+    url = f"http://{clean_ip}:{app_port}/api/local-info"
+    peer_info = {}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "FlashDrop-P2P"})
+        with urllib.request.urlopen(req, timeout=4.0) as response:  # noqa: S310
             body = response.read().decode("utf-8")
             peer_info = json.loads(body)
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as e:
-        error_msg = f"Could not connect to peer HTTP API at {peer_ip}:{app_port}. {str(e)}"
-        return jsonify({"ok": False, "error": error_msg}), 400
+            if "tcp_port" in peer_info:
+                tcp_port = int(peer_info["tcp_port"])
+            if "app_port" in peer_info:
+                app_port = int(peer_info["app_port"])
+    except Exception:
+        peer_info = {"ip": clean_ip, "app_port": app_port, "tcp_port": tcp_port}
 
-    # Test TCP connectivity
+    # Best-effort reciprocal connection so remote peer registers this peer as allowed
+    try:
+        notify_url = f"http://{clean_ip}:{app_port}/api/reciprocal-connect"
+        my_ip = get_local_ip()
+        payload = json.dumps({"peer_ip": my_ip, "app_port": APP_PORT, "tcp_port": TCP_PORT}).encode("utf-8")
+        notify_req = urllib.request.Request(notify_url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "FlashDrop-P2P"})
+        urllib.request.urlopen(notify_req, timeout=2.0)  # noqa: S310
+    except Exception:
+        pass
+
+    # Test TCP socket connectivity
+    tcp_connected = False
     try:
         test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        test_sock.settimeout(5.0)
-        test_sock.connect((peer_ip, tcp_port))
+        test_sock.settimeout(3.0)
+        test_sock.connect((clean_ip, tcp_port))
         test_sock.close()
-    except (socket.error, OSError) as e:
-        error_msg = f"Peer HTTP API accessible but TCP port {tcp_port} not reachable at {peer_ip}. {str(e)}"
-        return jsonify({"ok": False, "error": error_msg}), 400
+        tcp_connected = True
+    except Exception:
+        pass
 
-    transfer_manager.add_allowed_ip(peer_ip)
-    return jsonify({"ok": True, "peer_ip": peer_ip, "peer_info": body})
+    transfer_manager.add_allowed_ip(clean_ip)
+    return jsonify({
+        "ok": True,
+        "peer_ip": clean_ip,
+        "peer": {
+            "ip": clean_ip,
+            "app_port": app_port,
+            "tcp_port": tcp_port
+        },
+        "peer_info": peer_info,
+        "tcp_connected": tcp_connected
+    })
+
+
+@app.post("/api/reciprocal-connect")
+def reciprocal_connect():
+    try:
+        data = request.get_json(force=True) or {}
+        raw_ip = str(data.get("peer_ip") or "").strip()
+        if raw_ip:
+            transfer_manager.add_allowed_ip(raw_ip)
+        return jsonify({"ok": True})
+    except Exception:
+        return jsonify({"ok": True})
 
 
 @app.post("/api/upload")
@@ -114,13 +176,14 @@ def upload_files():
         return jsonify({"ok": False, "error": "No files provided."}), 400
 
     saved = []
-    for item in files:
-        if not item.filename:
-            continue
+    for idx, item in enumerate(files, start=1):
+        filename = item.filename
+        if not filename or not filename.strip():
+            filename = f"photo_{idx}.jpg"
         try:
             with tempfile.NamedTemporaryFile(delete=False) as tmp:
                 item.save(tmp.name)
-                info = transfer_manager.register_upload(Path(tmp.name), item.filename)
+                info = transfer_manager.register_upload(Path(tmp.name), filename)
                 saved.append(info)
         except OSError as e:
             if getattr(e, "errno", None) == 28:
@@ -267,12 +330,88 @@ def download_outbox_file(file_id: str):
     return response
 
 
+@app.post("/api/download-zip")
+def download_zip():
+    data = request.get_json(force=True) or {}
+    folder = data.get("folder", "inbox")
+    file_ids = data.get("file_ids", [])
+    filenames = data.get("filenames", [])
+
+    files_info = []
+    if folder == "outbox":
+        outbox_map = {f["file_id"]: f for f in transfer_manager.list_outbox()}
+        for fid in file_ids:
+            if fid in outbox_map:
+                fmeta = outbox_map[fid]
+                files_info.append((fmeta["name"], Path(fmeta["stored_path"])))
+    else:
+        for fname in filenames:
+            incoming = transfer_manager.get_incoming_file(fname)
+            if incoming:
+                files_info.append((incoming["name"], Path(incoming["stored_path"])))
+
+    if not files_info:
+        return jsonify({"error": "No valid files selected for ZIP download."}), 400
+
+    zip_bytes = create_zip_archive(files_info)
+    return Response(
+        zip_bytes,
+        content_type="application/zip",
+        headers={
+            "Content-Disposition": "attachment; filename=flashdrop_files.zip",
+            "Content-Length": str(len(zip_bytes)),
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
+@app.post("/api/download-pdf")
+def download_pdf():
+    data = request.get_json(force=True) or {}
+    folder = data.get("folder", "inbox")
+    file_ids = data.get("file_ids", [])
+    filenames = data.get("filenames", [])
+
+    files_info = []
+    if folder == "outbox":
+        outbox_map = {f["file_id"]: f for f in transfer_manager.list_outbox()}
+        for fid in file_ids:
+            if fid in outbox_map:
+                fmeta = outbox_map[fid]
+                files_info.append((fmeta["name"], Path(fmeta["stored_path"])))
+    else:
+        for fname in filenames:
+            incoming = transfer_manager.get_incoming_file(fname)
+            if incoming:
+                files_info.append((incoming["name"], Path(incoming["stored_path"])))
+
+    if not files_info:
+        return jsonify({"error": "No valid files selected for PDF export."}), 400
+
+    pdf_bytes = create_pdf_document(files_info)
+    return Response(
+        pdf_bytes,
+        content_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=flashdrop_document.pdf",
+            "Content-Length": str(len(pdf_bytes)),
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        },
+    )
+
+
 @app.post("/api/send")
 def send_files():
     data = request.get_json(force=True)
     peer_ip = str(data.get("peer_ip", "")).strip()
     file_ids = data.get("file_ids", [])
     tcp_port = int(data.get("tcp_port", TCP_PORT))
+
+    if not file_ids and "files" in data and isinstance(data["files"], list):
+        file_ids = [
+            f.get("file_id") for f in data["files"]
+            if isinstance(f, dict) and f.get("file_id")
+        ]
 
     if not peer_ip:
         return jsonify({"ok": False, "error": "Peer IP is required."}), 400
@@ -322,8 +461,23 @@ def receiving_progress():
     return jsonify({"ok": True, "progress": progress})
 
 
+@app.delete("/api/outbox/all")
+def clear_all_outbox():
+    count = transfer_manager.clear_all_outbox()
+    return jsonify({"ok": True, "count": count})
+
+
+@app.post("/api/purge-storage")
+def purge_storage():
+    reclaimed = transfer_manager.purge_temp_storage()
+    return jsonify({"ok": True, "reclaimed_bytes": reclaimed})
+
+
 @app.delete("/api/outbox/<file_id>")
 def remove_outbox_file(file_id: str):
+    if file_id == "all":
+        count = transfer_manager.clear_all_outbox()
+        return jsonify({"ok": True, "count": count})
     success = transfer_manager.remove_outbox_file(file_id)
     if not success:
         return jsonify({"ok": False, "error": "File not found."}), 404

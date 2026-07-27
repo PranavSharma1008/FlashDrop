@@ -18,6 +18,7 @@ const state = {
   receiveTransfers: [],
   lastProgressPercent: 0,
   cancelRequested: false,
+  currentDownloadFolder: "inbox",
 };
 
 const byId = (id) => document.getElementById(id);
@@ -42,6 +43,19 @@ class Toast {
           leadingIcon + " ",
         )
       : trimmedMessage;
+
+    // Deduplicate toasts: ignore duplicate pop-ups within 3 seconds or existing matching DOM toasts
+    const existingToasts = Array.from(container.children);
+    const isDuplicate = existingToasts.some((el) => {
+      const msgEl = el.querySelector(".toast-message");
+      return msgEl && msgEl.textContent.trim() === normalizedMessage.trim();
+    });
+
+    if (isDuplicate || (Toast._lastMsg === normalizedMessage && Date.now() - (Toast._lastTime || 0) < 3000)) {
+      return;
+    }
+    Toast._lastMsg = normalizedMessage;
+    Toast._lastTime = Date.now();
 
     const showIcon = !leadingIcon;
     let icon = "";
@@ -140,17 +154,30 @@ function setButtonLoading(btn, isLoading) {
 function showTransferSpinner() {}
 function hideTransferSpinner() {}
 
-// Show only the red moving bar/circle for progress
 function showTransferProgress() {
+  const progressContainer = document.querySelector(".progress");
+  if (progressContainer) progressContainer.classList.remove("hidden");
+
+  const bar = byId("bar");
+  if (bar) bar.classList.add("bar-active");
+
+  const pctText = byId("progressPercent");
+  if (pctText) pctText.classList.remove("hidden");
+
   const movableCircle = byId("movableCircle");
   if (movableCircle) {
     movableCircle.classList.remove("hidden");
-    movableCircle.style.background = "linear-gradient(45deg, #ff4444, #ff6666)";
     movableCircle.style.animationPlayState = "running";
   }
 }
 
 function hideTransferProgress() {
+  const progressContainer = document.querySelector(".progress");
+  if (progressContainer) progressContainer.classList.add("hidden");
+
+  const pctText = byId("progressPercent");
+  if (pctText) pctText.classList.add("hidden");
+
   const movableCircle = byId("movableCircle");
   if (movableCircle) {
     movableCircle.classList.add("hidden");
@@ -158,27 +185,73 @@ function hideTransferProgress() {
   }
 }
 
-function updateMovableCircleColor(progress) {
-  const movableCircle = byId("movableCircle");
-  if (!movableCircle) return;
-  // Always red for upload, stop animation if 100% or canceled
-  const pct = normalizePercent(progress);
-  if (pct >= 100 || state.cancelRequested) {
-    movableCircle.style.animationPlayState = "paused";
-  } else {
-    movableCircle.style.animationPlayState = "running";
+function updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesCompletedText) {
+  const normPct = Math.min(100, Math.max(0, Math.round(pct)));
+
+  // Update speed gauge
+  if (typeof updateSpeedGauge === "function") {
+    updateSpeedGauge(speedBps);
+  }
+
+  // Update ETA
+  const etaEl = byId("transferEta");
+  if (etaEl) etaEl.textContent = etaText || "ETA: --";
+
+  // Update Stats Cards
+  const currentFileSizeEl = byId("currentFileSize");
+  if (currentFileSizeEl) {
+    currentFileSizeEl.textContent = `${fmtBytes(bytesDone)} / ${fmtBytes(bytesTotal)} (${normPct}%)`;
+  }
+
+  const totalFileSizeEl = byId("totalFileSize");
+  if (totalFileSizeEl) {
+    totalFileSizeEl.textContent = fmtBytes(bytesTotal);
+  }
+
+  const filesCompletedEl = byId("filesCompleted");
+  if (filesCompletedEl && filesCompletedText) {
+    filesCompletedEl.textContent = filesCompletedText;
   }
 }
 
-function showMovableCircle() {
-  const movableCircle = byId("movableCircle");
-  if (movableCircle) movableCircle.classList.remove("hidden");
+function markTransferCompleted(totalBytes, totalFiles, customMsg) {
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Idle";
+    transferBadge.className = "status-badge status-idle";
+  }
+
+  const etaEl = byId("transferEta");
+  if (etaEl) etaEl.textContent = "ETA: --";
+
+  const speedBadge = byId("speedBadge");
+  if (speedBadge) {
+    speedBadge.classList.add("hidden");
+  }
+
+  if (totalBytes > 0) {
+    const currentFileSizeEl = byId("currentFileSize");
+    if (currentFileSizeEl) {
+      currentFileSizeEl.textContent = `${fmtBytes(totalBytes)} / ${fmtBytes(totalBytes)} (100%)`;
+    }
+
+    const totalFileSizeEl = byId("totalFileSize");
+    if (totalFileSizeEl) {
+      totalFileSizeEl.textContent = fmtBytes(totalBytes);
+    }
+  }
+
+  if (totalFiles > 0) {
+    const filesCompletedEl = byId("filesCompleted");
+    if (filesCompletedEl) {
+      filesCompletedEl.textContent = `${totalFiles} / ${totalFiles}`;
+    }
+  }
 }
 
-function hideMovableCircle() {
-  const movableCircle = byId("movableCircle");
-  if (movableCircle) movableCircle.classList.add("hidden");
-}
+function updateMovableCircleColor(progress) {}
+function showMovableCircle() {}
+function hideMovableCircle() {}
 
 function setTransferProgressText(text) {
   const el = byId("transferProgressText");
@@ -251,6 +324,45 @@ async function fetchJSON(url, options) {
   return data;
 }
 
+function getFileTypeBadge(filename) {
+  if (!filename) return { icon: '📁', text: 'FILE', class: 'badge-default' };
+  const ext = filename.split('.').pop().toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'].includes(ext)) {
+    return { icon: '🖼️', text: 'IMG', class: 'badge-image' };
+  }
+  if (['pdf', 'doc', 'docx', 'txt', 'rtf', 'xlsx', 'pptx', 'csv'].includes(ext)) {
+    return { icon: '📄', text: 'DOC', class: 'badge-doc' };
+  }
+  if (['zip', 'rar', 'tar', 'gz', '7z', 'bz2'].includes(ext)) {
+    return { icon: '📦', text: 'ZIP', class: 'badge-archive' };
+  }
+  if (['mp3', 'wav', 'flac', 'aac', 'mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) {
+    return { icon: '🎬', text: 'MEDIA', class: 'badge-media' };
+  }
+  if (['js', 'html', 'css', 'py', 'json', 'ts', 'c', 'cpp', 'java', 'sh', 'md'].includes(ext)) {
+    return { icon: '💻', text: 'CODE', class: 'badge-code' };
+  }
+  return { icon: '📁', text: 'FILE', class: 'badge-default' };
+}
+
+function playSuccessChime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.1);
+    osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.2);
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.35);
+  } catch (e) {}
+}
+
 function renderOutbox() {
   const list = byId("outboxList");
   list.innerHTML = "";
@@ -271,6 +383,11 @@ function renderOutbox() {
       if (cb.checked) state.selected.add(file.file_id);
       else state.selected.delete(file.file_id);
     });
+
+    const badgeInfo = getFileTypeBadge(file.name);
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = `file-badge-type ${badgeInfo.class}`;
+    badgeSpan.textContent = `${badgeInfo.icon} ${badgeInfo.text}`;
 
     const link = document.createElement("a");
     link.href = "#";
@@ -296,6 +413,7 @@ function renderOutbox() {
     }
 
     fileInfo.appendChild(cb);
+    fileInfo.appendChild(badgeSpan);
     fileInfo.appendChild(link);
 
     if (file.status === "uploading") {
@@ -307,8 +425,7 @@ function renderOutbox() {
 
     // Add click handler to entire list item for selection
     li.addEventListener("click", (e) => {
-      // Only toggle selection if not clicking on checkbox
-      if (e.target.type !== "checkbox") {
+      if (e.target.type !== "checkbox" && e.target.tagName !== "A") {
         cb.checked = !cb.checked;
         if (cb.checked) state.selected.add(file.file_id);
         else state.selected.delete(file.file_id);
@@ -360,6 +477,11 @@ function renderInbox(files) {
       }
     });
 
+    const badgeInfo = getFileTypeBadge(file.name);
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = `file-badge-type ${badgeInfo.class}`;
+    badgeSpan.textContent = `${badgeInfo.icon} ${badgeInfo.text}`;
+
     const link = document.createElement("a");
     link.href = "#";
     link.textContent = `${file.name} (${fmtBytes(file.size)})`;
@@ -386,12 +508,12 @@ function renderInbox(files) {
     }
 
     fileInfo.appendChild(cb);
+    fileInfo.appendChild(badgeSpan);
     fileInfo.appendChild(link);
 
     // Add click handler to entire list item for selection
     li.addEventListener("click", (e) => {
-      // Only toggle selection if not clicking on checkbox
-      if (e.target.type !== "checkbox") {
+      if (e.target.type !== "checkbox" && e.target.tagName !== "A") {
         cb.checked = !cb.checked;
         if (cb.checked) state.selectedInbox.add(file.name);
         else state.selectedInbox.delete(file.name);
@@ -514,22 +636,18 @@ async function deleteAllOutbox() {
     Toast.error("No files in outbox to delete.");
     return;
   }
-  if (!confirm("Delete all outbox files?")) return;
+  if (!confirm("Delete all outbox files and free up Mac storage?")) return;
 
   try {
-    await Promise.all(
-      state.outbox.map((file) =>
-        fetchJSON(`/api/outbox/${file.file_id}`, { method: "DELETE" }),
-      ),
-    );
+    await fetchJSON("/api/outbox/all", { method: "DELETE" });
+    await fetchJSON("/api/purge-storage", { method: "POST" });
     state.selected.clear();
-    Toast.success("✅ All outbox files deleted");
-    // Don't set redundant status message
-    // setStatus("All outbox files deleted.");
+    state.outbox = [];
+    renderOutbox();
+    Toast.success("✅ Outbox & Mac Storage Cleared");
     await refreshOutbox();
   } catch (err) {
-    Toast.error(`Failed to delete all outbox files: ${err.message}`);
-    setStatus(`Failed to delete all outbox files: ${err.message}`);
+    Toast.error(`Failed to delete outbox files: ${err.message}`);
   }
 }
 
@@ -691,30 +809,110 @@ function toggleSelectAllInbox() {
   renderInbox(state.inboxFiles);
 }
 
-function downloadSelectedInbox() {
-  const files = [...state.selectedInbox];
-  if (!files.length) {
+function openDownloadModal(folder = "inbox") {
+  const selectedCount = folder === "outbox" ? state.selected.size : state.selectedInbox.size;
+  if (!selectedCount) {
+    Toast.error(`Select at least one ${folder} file to download.`);
+    return;
+  }
+  state.currentDownloadFolder = folder;
+
+  const countEl = byId("downloadSelectedCount");
+  if (countEl) countEl.textContent = selectedCount;
+
+  const modal = byId("downloadModal");
+  if (modal) modal.classList.remove("hidden");
+}
+
+function closeDownloadModal() {
+  const modal = byId("downloadModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function downloadSelectedAsZip() {
+  closeDownloadModal();
+  const folder = state.currentDownloadFolder;
+  const isOutbox = folder === "outbox";
+  const selectedCount = isOutbox ? state.selected.size : state.selectedInbox.size;
+
+  if (!selectedCount) {
     Toast.error("Select at least one file to download.");
     return;
   }
-  files.forEach(saveInboxFileToDownloads);
-  Toast.success(`Downloading ${files.length} file(s)`);
+
+  Toast.info(`📦 Compiling ${selectedCount} file(s) into ZIP archive...`);
+
+  try {
+    const payload = isOutbox
+      ? { folder: "outbox", file_ids: [...state.selected] }
+      : { folder: "inbox", filenames: [...state.selectedInbox] };
+
+    const res = await fetch("/api/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Failed to create ZIP");
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = isOutbox ? "flashdrop_outbox_files.zip" : "flashdrop_inbox_files.zip";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    Toast.success(`📦 ZIP Archive downloaded! (${selectedCount} files)`);
+  } catch (err) {
+    Toast.error(`Failed to download ZIP: ${err.message}`);
+  }
+}
+
+async function downloadSelectedIndividually() {
+  closeDownloadModal();
+  const folder = state.currentDownloadFolder;
+  const isOutbox = folder === "outbox";
+
+  if (isOutbox) {
+    const fileIds = [...state.selected];
+    if (!fileIds.length) {
+      Toast.error("Select at least one file to download.");
+      return;
+    }
+    Toast.info(`📁 Starting downloads for ${fileIds.length} file(s)...`);
+    for (let i = 0; i < fileIds.length; i++) {
+      saveOutboxFileToDownloads(fileIds[i]);
+      if (i < fileIds.length - 1) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    Toast.success(`Downloaded ${fileIds.length} outbox file(s)`);
+  } else {
+    const files = [...state.selectedInbox];
+    if (!files.length) {
+      Toast.error("Select at least one file to download.");
+      return;
+    }
+    Toast.info(`📁 Starting downloads for ${files.length} file(s)...`);
+    for (let i = 0; i < files.length; i++) {
+      saveInboxFileToDownloads(files[i]);
+      if (i < files.length - 1) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    Toast.success(`Downloaded ${files.length} inbox file(s)`);
+  }
 }
 
 async function uploadSelected(files) {
   if (!files.length) return;
 
-  // Remove blocking checks - allow simultaneous operations
-  // if (state.currentOperation === "send") {
-  //   Toast.error("⚠️ A send is already in progress. Please stop it before uploading new files.");
-  //   return;
-  // }
-  // if (state.currentOperation === "receive") {
-  //   Toast.error("⚠️ A receive operation is active. Please wait until it finishes before uploading.");
-  //   return;
-  // }
-  
-  // Start circle animation for upload
   const statusIndicator = document.querySelector(".status-indicator");
   if (statusIndicator) {
     statusIndicator.classList.remove("idle");
@@ -722,198 +920,168 @@ async function uploadSelected(files) {
   }
 
   const fileArray = Array.from(files);
-  const pendingItems = fileArray.map((file, index) => ({
-    file_id: `pending-${Date.now()}-${index}`,
-    name: file.name,
-    size: file.size,
-    status: "uploading",
-  }));
-
-  state.outbox.push(...pendingItems);
-  renderOutbox();
+  const totalFiles = fileArray.length;
   state.currentOperation = "upload";
   state.uploadXhr = null;
   state.lastProgressPercent = 0;
   state.transferTotalSize = fileArray.reduce((sum, f) => sum + f.size, 0);
   state.transferStartTime = Date.now();
   state.transferDetailsVisible = true;
+
   const transferDetails = byId("transferDetails");
   if (transferDetails) transferDetails.style.display = "block";
   const totalFileSize = byId("totalFileSize");
   if (totalFileSize) totalFileSize.textContent = fmtBytes(state.transferTotalSize);
   const filesCompleted = byId("filesCompleted");
-  if (filesCompleted) filesCompleted.textContent = fileArray.length;
-  setCurrentFileDetails("--", "--");
+  if (filesCompleted) filesCompleted.textContent = `0 / ${totalFiles}`;
+  setCurrentFileDetails(`0 / ${totalFiles} files`, fmtBytes(state.transferTotalSize));
+
   const transferBadge = byId("transferBadge");
   if (transferBadge) {
     transferBadge.textContent = "Uploading";
     transferBadge.className = "status-badge status-sending";
   }
-  updateRunningStatus(true); // Set light red color for running status
+  updateRunningStatus(true);
   const cancelBtn = byId("cancelTransfer");
   if (cancelBtn) cancelBtn.disabled = false;
-  showTransferSpinner();
-  showTransferProgress(); // This now shows movable circle instead of bar
-  // Don't set redundant status message
-  // setStatus(`Uploading ${fileArray.length} file(s)...`);
-  Toast.info(`📁 Uploading ${fileArray.length} file(s) to outbox...`);
+  showTransferProgress();
 
-  for (let index = 0; index < fileArray.length; index += 1) {
-    const file = fileArray[index];
-    const placeholderId = pendingItems[index].file_id;
-    const isLastFile = index === fileArray.length - 1;
+  Toast.info(`📁 Uploading ${totalFiles} file(s) to outbox...`);
 
+  // Batch upload configuration (up to 20 files per FormData request)
+  const BATCH_SIZE = 20;
+  const batches = [];
+  for (let i = 0; i < totalFiles; i += BATCH_SIZE) {
+    batches.push(fileArray.slice(i, i + BATCH_SIZE));
+  }
+
+  let completedCount = 0;
+  const overallUploadedBytes = { value: 0 };
+
+  for (let bIndex = 0; bIndex < batches.length; bIndex++) {
+    const currentBatch = batches[bIndex];
     try {
-      await uploadSingleFile(file, placeholderId, index + 1, fileArray.length);
-      state.outbox = state.outbox.filter((item) => item.file_id !== placeholderId);
-      await refreshOutbox();
-      if (!isLastFile) {
-        state.lastProgressPercent = 0;
+      const batchFiles = await uploadBatchFiles(
+        currentBatch,
+        bIndex + 1,
+        batches.length,
+        completedCount,
+        totalFiles,
+        state.transferTotalSize,
+        overallUploadedBytes
+      );
+      completedCount += currentBatch.length;
+      if (filesCompleted) filesCompleted.textContent = `${completedCount} / ${totalFiles}`;
+
+      // IMMEDIATELY push uploaded files into outbox state and render DOM instantly!
+      if (batchFiles && Array.isArray(batchFiles) && batchFiles.length > 0) {
+        batchFiles.forEach((file) => {
+          const fid = file.file_id || file.id;
+          if (fid && !state.outbox.some((item) => (item.file_id || item.id) === fid)) {
+            state.outbox.push(file);
+          }
+        });
+        renderOutbox();
       }
     } catch (err) {
-      clearUploadingPlaceholders();
       state.currentOperation = null;
       state.uploadXhr = null;
-      hideTransferSpinner();
-      setTransferProgressText(`Upload cancelled`);
-      byId("cancelTransfer").disabled = true;
-      // Don't show error message for cancelled uploads to avoid duplicates
-      if (!err.message.includes('cancelled')) {
-        Toast.error(`Upload failed: ${err.message}`);
-      }
-      // Don't set redundant status message
-      // setStatus(`Upload failed: ${err.message}`);
+      updateRunningStatus(false);
+      Toast.error(`Upload failed: ${err.message}`);
+
+      renderOutbox();
+      refreshOutbox().catch(() => {});
+      if (cancelBtn) cancelBtn.disabled = true;
+      const fileInput = byId("fileInput");
+      if (fileInput) fileInput.value = "";
       return;
     }
   }
 
   state.currentOperation = null;
   state.uploadXhr = null;
-  hideTransferSpinner();
-  hideTransferProgress(); // Hide progress bar
-  showMovableCircle(); // Show movable circle instead
-  updateRunningStatus(false); // Reset light red color
-  
-  // Only show completion message if files were actually uploaded
-  if (fileArray.length > 0) {
-    const totalTime = Math.round((Date.now() - state.transferStartTime) / 1000);
-    const minutes = Math.floor(totalTime / 60);
-    const seconds = totalTime % 60;
-    const timeString = minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
-    
-    // Only show time if it's greater than 0
-    if (totalTime > 0) {
-      const timeTaken = byId("timeTaken");
-      if (timeTaken) timeTaken.textContent = timeString;
-      setTransferProgressText(`Upload complete - ${fileArray.length} file(s) uploaded`);
-      const cancelBtn = byId("cancelTransfer");
-      if (cancelBtn) cancelBtn.disabled = true;
-    }  
+  updateRunningStatus(false);
+
+  // Instant render + background refresh
+  renderOutbox();
+  refreshOutbox().catch(() => {});
+  playSuccessChime();
+
+  if (totalFiles > 0) {
+    markTransferCompleted(state.transferTotalSize, totalFiles, `Upload Complete — ${totalFiles} file(s) added to outbox (${fmtBytes(state.transferTotalSize)})`);
+    if (cancelBtn) cancelBtn.disabled = true;
     const fileInput = byId("fileInput");
     if (fileInput) fileInput.value = "";
   }
 }
 
-async function uploadSingleFile(file, placeholderId, fileIndex, totalFiles) {
+async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallCompletedCount, totalFiles, overallTotalBytes, overallUploadedBytesRef) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
-    form.append("files", file);
+    fileBatch.forEach((f) => form.append("files", f));
 
-    let uploadedSize = 0;
-    const totalSize = file.size;
-    let lastUploadPct = 0;
-    const startTime = Date.now();
-    let countdownInterval = null;
+    let batchUploadedSize = 0;
+    const batchTotalSize = fileBatch.reduce((sum, f) => sum + f.size, 0);
 
     const xhr = new XMLHttpRequest();
     state.uploadXhr = xhr;
 
     xhr.upload.addEventListener("progress", (event) => {
-      if (!event.lengthComputable || totalSize === 0) {
-        const progressPercent = byId("progressPercent");
-        if (progressPercent) progressPercent.textContent = "0%";
-        const bar = byId("bar");
-        if (bar) bar.style.width = "0%";
-        return;
+      if (event.lengthComputable) {
+        batchUploadedSize = event.loaded;
+        const currentOverallBytes = Math.min(overallTotalBytes, overallUploadedBytesRef.value + batchUploadedSize);
+        const elapsed = Math.max((Date.now() - state.transferStartTime) / 1000, 0.001);
+        const speed = currentOverallBytes / elapsed;
+        const remainingBytes = Math.max(overallTotalBytes - currentOverallBytes, 0);
+        const etaSeconds = speed > 0 ? Math.ceil(remainingBytes / speed) : null;
+
+        let etaText = "ETA: --";
+        if (etaSeconds !== null && Number.isFinite(etaSeconds)) {
+          const m = Math.floor(etaSeconds / 60);
+          const s = etaSeconds % 60;
+          etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+        }
+
+        const pct = Math.min(100, (currentOverallBytes / Math.max(overallTotalBytes, 1)) * 100);
+        const currentDoneCount = overallCompletedCount + Math.min(fileBatch.length, Math.ceil((event.loaded / Math.max(event.total, 1)) * fileBatch.length));
+        const filesText = `${currentDoneCount} / ${totalFiles}`;
+        
+        updateProgressDisplay(pct, speed, currentOverallBytes, overallTotalBytes, etaText, filesText);
+        setTransferProgressText(`Uploading ${currentDoneCount}/${totalFiles} file(s)`);
       }
-
-      uploadedSize = event.loaded;
-      let pct = normalizePercent((uploadedSize / totalSize) * 100);
-      pct = Math.max(pct, lastUploadPct);
-      lastUploadPct = pct;
-
-      const elapsed = Math.max((Date.now() - startTime) / 1000, 0.001);
-      const speed = uploadedSize / elapsed;
-      const remainingBytes = Math.max(totalSize - uploadedSize, 0);
-      const timeRemaining = speed > 0 ? Math.ceil(remainingBytes / speed) : null;
-      const elapsedText = `${Math.floor(elapsed)}s`;
-      const speedText = `${(speed / (1024 * 1024)).toFixed(2)} MB/s`;
-
-      // Update movable circle color instead of bar
-      updateMovableCircleColor(pct);
-      // Remove bar and percentage updates
-      // byId("bar").style.width = `${pct.toFixed(1)}%`;
-      // byId("progressPercent").textContent = `${pct.toFixed(1)}%`;
-      // setProgressBubblePosition(pct);
-      byId("stats").innerHTML =
-        `Status: <span class="status-value">Uploading</span> | ${fmtBytes(uploadedSize)} of ${fmtBytes(totalSize)} | ${speedText} | ${elapsedText}`;
-      const transferEta = byId("transferEta");
-      if (transferEta) transferEta.textContent = "--";
-      setCurrentFileDetails(`${file.name} (${fileIndex}/${totalFiles})`, fmtBytes(totalSize));
-      showTransferProgress(); // This now updates movable circle
-      setTransferProgressText(`Uploading ${file.name} — ${fmtBytes(totalSize)}`);
-      // Don't set status for each file to avoid multiple messages
-      // setStatus(`Uploading ${file.name} (${fileIndex}/${totalFiles})`);
     });
 
-    xhr.addEventListener("load", async () => {
-      clearInterval(countdownInterval);
+    xhr.addEventListener("load", () => {
       state.uploadXhr = null;
       if (xhr.status === 200) {
         try {
           const data = JSON.parse(xhr.responseText);
           if (data.ok) {
-            Toast.success(`✅ Uploaded ${file.name}`);
-            resolve();
+            overallUploadedBytesRef.value += batchTotalSize;
+            resolve(data.files || []);
           } else {
-            reject(new Error(data.error || "Upload failed"));
+            reject(new Error(data.error || "Upload batch failed"));
           }
         } catch (err) {
           reject(err);
         }
       } else {
-        try {
-          const data = JSON.parse(xhr.responseText);
-          reject(new Error(data.error || `Upload failed: HTTP ${xhr.status}`));
-        } catch {
-          reject(new Error(`Upload failed: HTTP ${xhr.status}: ${xhr.statusText}`));
-        }
+        reject(new Error(`Upload failed: HTTP ${xhr.status}`));
       }
     });
 
     xhr.addEventListener("error", () => {
-      clearInterval(countdownInterval);
       state.uploadXhr = null;
-      reject(new Error("Network error during upload"));
+      reject(new Error("Network error during batch upload"));
     });
 
     xhr.addEventListener("abort", () => {
-      clearInterval(countdownInterval);
       state.uploadXhr = null;
-      reject(new Error("Upload cancelled by user"));
+      reject(new Error("Upload cancelled"));
     });
 
-    xhr.open("POST", "/api/upload");
+    xhr.open("POST", "/api/upload", true);
     xhr.send(form);
-
-    countdownInterval = setInterval(() => {
-      const elapsed = Math.max((Date.now() - startTime) / 1000, 1);
-      const speed = Math.min(uploadedSize / elapsed, totalSize);
-      const remainingBytes = Math.max(totalSize - uploadedSize, 0);
-      const timeRemaining = speed > 0 ? Math.ceil(remainingBytes / speed) : null;
-      const transferEta = byId("transferEta");
-      if (transferEta) transferEta.textContent = "--";
-    }, 1000);
   });
 }
 
@@ -923,15 +1091,21 @@ function clearUploadingPlaceholders() {
 }
 
 async function connectPeer() {
-  console.log("connectPeer function called");
-  const peerIp = byId("peerIp").value.trim();
-  console.log("Peer IP entered:", peerIp);
+  const peerIpInput = byId("peerIp").value.trim();
 
-  if (!peerIp) {
-    console.log("No peer IP provided");
+  if (!peerIpInput) {
     Toast.error("Please enter receiver IP");
     setStatus("Enter receiver IP first.");
     return;
+  }
+
+  // Clean IP address and extract optional port if user pasted e.g. 192.168.1.8:5000 or http://192.168.1.8:5000
+  let cleanIp = peerIpInput.replace(/^https?:\/\//i, "").split("/")[0];
+  let customPort = null;
+  if (cleanIp.includes(":")) {
+    const parts = cleanIp.split(":");
+    cleanIp = parts[0];
+    customPort = parseInt(parts[1], 10);
   }
 
   const connectBtn = byId("connectPeer");
@@ -939,130 +1113,106 @@ async function connectPeer() {
   Toast.info("🔗 Connecting to peer...");
 
   try {
-    const data = await fetchJSON("/api/connect", {
+    const payload = { ip: cleanIp, peer_ip: cleanIp };
+    if (customPort && !isNaN(customPort)) {
+      payload.app_port = customPort;
+    }
+
+    const res = await fetchJSON("/api/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        peer_ip: peerIp,
-        app_port: state.localAppPort,
-        tcp_port: state.localTcpPort,
-      }),
+      body: JSON.stringify(payload),
     });
-    state.peerIp = data.peer_ip;
-    state.tcpPort = state.localTcpPort;
 
-    Toast.success(`✅ Connected Successfully to Peer (${state.peerIp})`);
-    updateConnectionStatus(true, state.peerIp);
+    if (res.ok) {
+      state.peerIp = res.peer_ip || cleanIp;
+      state.peerAppPort = res.peer ? res.peer.app_port : (customPort || 5000);
+      state.peerTcpPort = res.peer ? res.peer.tcp_port : 9009;
+      updateConnectionStatus(true, state.peerIp);
+      Toast.success(`Connected to peer ${state.peerIp}`);
+      setStatus(`Connected to peer ${state.peerIp}:${state.peerTcpPort}`);
+    } else {
+      updateConnectionStatus(false);
+      Toast.error(`Connection failed: ${res.error || "Peer unreachable"}`);
+      setStatus(`Connection failed: ${res.error || "Peer unreachable"}`);
+    }
   } catch (err) {
+    updateConnectionStatus(false);
     Toast.error(`Connection failed: ${err.message}`);
     setStatus(`Connection failed: ${err.message}`);
-    updateConnectionStatus(false);
   } finally {
     setButtonLoading(connectBtn, false);
   }
 }
 
 async function sendFiles() {
-  // Remove blocking checks - allow simultaneous operations
-  // if (state.currentOperation === "upload") {
-  //   alert("A file upload is running. Stop it before sending files.");
-  //   Toast.error("Stop the current upload before sending.");
-  //   return;
-  // }
-  // if (state.currentOperation === "receive") {
-  //   alert("A receive operation is active. Wait until it finishes before sending files.");
-  //   Toast.error("Wait for the current receive operation to finish.");
-  //   return;
-  // }
+  const selectedItems = state.outbox.filter((item) =>
+    state.selected.has(item.file_id),
+  );
+
   if (!state.peerIp) {
-    Toast.info("ℹ️ Connect to a peer first.");
-    // Don't set redundant status message
-    // setStatus("Connect to a peer first.");
+    Toast.error("Connect to a peer first.");
     return;
-  }
-  const file_ids = [...state.selected];
-  if (!file_ids.length) {
-    Toast.info("ℹ️ Select at least one file to send");
-    // Don't set redundant status message
-    // setStatus("Select at least one file to send.");
-    return;
-  }
-  
-  // Double check that files are still selected before sending
-  const selectedFiles = state.outbox.filter(f => file_ids.includes(f.file_id));
-  if (selectedFiles.length !== file_ids.length) {
-    // Try to refresh outbox and check again
-    try {
-      await refreshOutbox();
-      const refreshedFiles = state.outbox.filter(f => file_ids.includes(f.file_id));
-      if (refreshedFiles.length === file_ids.length) {
-        // Files are now available, proceed with send
-        state.transferTotalSize = refreshedFiles.reduce((sum, f) => sum + f.size, 0);
-      } else {
-        Toast.info("⚠️ Selected files are not available. Please try again.");
-        // Don't set redundant status message
-        // setStatus("Some selected files are no longer available.");
-        return;
-      }
-    } catch (err) {
-      Toast.info("⚠️ Selected files are not available. Please try again.");
-      return;
-    }
-  } else {
-    state.transferTotalSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
   }
 
-  const sendBtn = byId("sendFiles");
-  setButtonLoading(sendBtn, true);
-  Toast.info(`📤 Sending ${file_ids.length} file(s)...`);
-  
-  // Start circle animation for send
+  if (selectedItems.length === 0) {
+    Toast.error("Select at least one file from Outbox to send.");
+    return;
+  }
+
+  state.currentOperation = "send";
+  state.transferStartTime = Date.now();
+  state.cancelRequested = false;
+  state.transferTotalSize = selectedItems.reduce(
+    (sum, item) => sum + (item.size || 0),
+    0,
+  );
+
   const statusIndicator = document.querySelector(".status-indicator");
   if (statusIndicator) {
     statusIndicator.classList.remove("idle");
     statusIndicator.classList.add("active");
   }
 
+  const sendBtn = byId("sendFiles");
+  setButtonLoading(sendBtn, true);
+  updateRunningStatus(true);
+
   try {
-    const data = await fetchJSON("/api/send", {
+    const res = await fetchJSON("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         peer_ip: state.peerIp,
-        tcp_port: state.tcpPort,
-        file_ids,
+        tcp_port: state.peerTcpPort || 9009,
+        file_ids: selectedItems.map((item) => item.file_id),
+        files: selectedItems.map((item) => ({
+          file_id: item.file_id,
+          filename: item.name,
+          name: item.name,
+          path: item.stored_path,
+          size: item.size,
+        })),
       }),
     });
-    state.transferId = data.transfer_id;
-    state.currentOperation = "send";
-    state.transferStartTime = Date.now();
 
-    const totalFileSize = byId("totalFileSize");
-    if (totalFileSize) totalFileSize.textContent = fmtBytes(state.transferTotalSize);
-    const timeTaken = byId("timeTaken");
-    if (timeTaken) timeTaken.textContent = "--";
-    const filesCompleted = byId("filesCompleted");
-    if (filesCompleted) filesCompleted.textContent = file_ids.length;
-    setCurrentFileDetails(
-      `${file_ids.length} file(s)`,
-      fmtBytes(state.transferTotalSize),
-    );
-    setTransferProgressText(`Sending ${file_ids.length} file(s) — ${fmtBytes(state.transferTotalSize)}`);
-    showTransferSpinner();
-    showTransferProgress(); // This now shows movable circle instead of bar
-    updateRunningStatus(true); // Set light red color for running status
+    if (!res.ok) {
+      updateRunningStatus(false);
+      Toast.error(`Send failed: ${res.error}`);
+      setStatus(`Send failed: ${res.error}`);
+      return;
+    }
+
+    state.transferId = res.transfer_id;
+    state.monitoringTransferId = null;
 
     Toast.info("📤 Transfer started");
-    // Don't set redundant status message
-    // setStatus(
-    //   `Transfer started: Sending ${fmtBytes(state.transferTotalSize)}...`,
-    // );
     state.selected.clear();
     renderOutbox();
     monitorTransfer();
   } catch (err) {
     Toast.error(`Send failed: ${err.message}`);
-    setStatus(`Send failed: ${err.message}`);
+    updateRunningStatus(false);
   } finally {
     setButtonLoading(sendBtn, false);
   }
@@ -1113,26 +1263,34 @@ async function monitorTransfer() {
       const t = data.transfer;
       let pct = 0;
       if (t.bytes_total > 0 && Number.isFinite(t.bytes_sent)) {
-        pct = normalizePercent((t.bytes_sent / t.bytes_total) * 100);
+        if (t.status === "completed") {
+          pct = 100;
+        } else if (t.bytes_sent >= t.bytes_total) {
+          pct = 99;
+        } else {
+          pct = Math.min(98, Math.floor((t.bytes_sent / t.bytes_total) * 98));
+        }
       }
 
       pct = Math.max(pct, state.lastProgressPercent);
       state.lastProgressPercent = pct;
 
-      const pctNum = pct;
-      const transferredText = `${fmtBytes(t.bytes_sent)} of ${fmtBytes(t.bytes_total)}`;
       const elapsed = state.transferStartTime
-        ? Math.round((Date.now() - state.transferStartTime) / 1000)
-        : 0;
-      const elapsedText = elapsed > 59 ? `${Math.floor(elapsed / 60)}m ${elapsed % 60}s` : `${elapsed}s`;
-      const speedText = t.speed_mbps ? `${t.speed_mbps.toFixed(2)} MB/s` : "--";
+        ? Math.max((Date.now() - state.transferStartTime) / 1000, 0.001)
+        : 0.001;
+      const speedBps = t.speed_mbps ? t.speed_mbps * 1024 * 1024 : (t.bytes_sent / elapsed);
+      const remainingBytes = Math.max(t.bytes_total - t.bytes_sent, 0);
+      const etaSeconds = t.eta_seconds !== null && t.eta_seconds !== undefined ? t.eta_seconds : (speedBps > 0 ? Math.ceil(remainingBytes / speedBps) : null);
 
-      // Update movable circle color instead of bar
-      updateMovableCircleColor(pct);
-      // Remove bar and percentage updates
-      // byId("bar").style.width = `${pct}%`;
-      // byId("progressPercent").textContent = `${pct}%`;
-      // setProgressBubblePosition(pctNum);
+      let etaText = "ETA: --";
+      if (etaSeconds !== null && Number.isFinite(etaSeconds) && etaSeconds >= 0) {
+        const m = Math.floor(etaSeconds / 60);
+        const s = Math.ceil(etaSeconds % 60);
+        etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+      }
+
+      const filesText = `${t.current_file_index || 1} / ${t.files?.length || 1}`;
+      updateProgressDisplay(pct, speedBps, t.bytes_sent, t.bytes_total, etaText, filesText);
 
       const currentStatus =
         t.status === "running" &&
@@ -1141,17 +1299,7 @@ async function monitorTransfer() {
           ? "Finalizing"
           : t.status;
       const fileName = t.current_file_name || (t.files && t.files.length === 1 ? t.files[0].name : `${t.files?.length || 0} file(s)`);
-      const fileSize = t.current_file_size ? fmtBytes(t.current_file_size) : fmtBytes(t.bytes_total);
-      const cancelText = state.cancelRequested && t.status === "running" ? " | Cancelling..." : "";
-      const displayElapsed = state.cancelRequested && t.status === "running" ? "--" : elapsedText;
-
-      byId("stats").innerHTML =
-        `Status: <span class="status-value">${currentStatus}</span>${cancelText} | ${transferredText} | ${speedText} | ${displayElapsed}`;
-      setCurrentFileDetails(fileName, fileSize);
-      setTransferProgressText(`Sending ${fileName} — ${transferredText}`);
-
-      const etaText = "--";
-      byId("transferEta").textContent = `ETA: ${etaText}`;
+      setTransferProgressText(`Sending ${fileName}`);
 
       byId("transferBadge").textContent = currentStatus.replace(
         /(^\w|\s\w)/g,
@@ -1176,11 +1324,9 @@ async function monitorTransfer() {
 
         if (t.status === "failed") {
           hideTransferSpinner();
-          hideTransferProgress();
           state.currentOperation = null;
           state.cancelRequested = false;
-          updateRunningStatus(false); // Reset light red color
-          // Only show error if it's a real failure, not if files were received
+          updateRunningStatus(false);
           if (t.error && !t.error.includes('received') && !t.error.includes('completed')) {
             Toast.error(`❌ Transfer failed: ${t.error}`);
             setStatus(`Transfer failed: ${t.error}`);
@@ -1188,12 +1334,9 @@ async function monitorTransfer() {
           byId("transferEta").textContent = "ETA: --";
         } else if (t.status === "cancelled") {
           hideTransferSpinner();
-          hideTransferProgress();
-          hideMovableCircle(); // Hide movable circle when cancelled
           state.currentOperation = null;
           state.cancelRequested = false;
-          updateRunningStatus(false); // Reset light red color
-          // Stop cursor animation
+          updateRunningStatus(false);
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
             statusIndicator.classList.remove("active");
@@ -1211,32 +1354,27 @@ async function monitorTransfer() {
           const timeString =
             minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
 
-          byId("timeTaken").textContent = timeString;
-          byId("totalFileSize").textContent = fmtBytes(state.transferTotalSize);
-          hideTransferSpinner();
-          hideTransferProgress(); // Hide progress bar
-          showMovableCircle(); // Show movable circle instead
           state.currentOperation = null;
           state.cancelRequested = false;
-          updateRunningStatus(false); // Reset light red color
+          updateRunningStatus(false);
           
-          // Stop cursor animation
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
             statusIndicator.classList.remove("active");
             statusIndicator.classList.add("idle");
           }
 
-          Toast.success(` Transfer completed in ${timeString}`);
+          await refreshOutbox();
+          playSuccessChime();
+          markTransferCompleted(t.bytes_total || state.transferTotalSize, t.files?.length || 1, `Transfer Completed in ${timeString} 🎉`);
+          Toast.success(`Transfer completed in ${timeString}`);
           setStatus(
             `Transfer completed in ${timeString}. Total: ${fmtBytes(state.transferTotalSize)}`,
           );
         }
 
         const finalPct = t.status === "completed" ? 100 : Number(pct);
-        byId("bar").style.width = `${finalPct}%`;
-        byId("progressPercent").textContent = `${finalPct}%`;
-        setProgressBubblePosition(finalPct);
+        updateProgressDisplay(finalPct, speedBps, t.bytes_sent, t.bytes_total, "ETA: Done", filesText);
       }
     } catch (err) {
       clearInterval(state.monitorInterval);
@@ -1245,9 +1383,6 @@ async function monitorTransfer() {
       hideTransferSpinner();
       const cancelBtn = byId("cancelTransfer");
       if (cancelBtn) cancelBtn.disabled = true;
-      // Remove error message completely - don't show any error to user
-      // Toast.error(`Transfer monitor error: ${err.message}`);
-      // setStatus(`Transfer monitor error: ${err.message}`);
     }
   }, 1000);
 }
@@ -1265,72 +1400,78 @@ function monitorReceivingFiles() {
 
       if (progress.length === 0) {
         if (state.currentOperation === "receive") {
-          hideTransferSpinner();
-          hideTransferProgress();
-          hideMovableCircle(); // Hide movable circle when receive completes
-          updateRunningStatus(false); // Reset light red color
+          updateRunningStatus(false);
           state.currentOperation = null;
           state.transferId = null;
           byId("cancelTransfer").disabled = true;
-          byId("transferBadge").textContent = "Idle";
-          byId("transferBadge").className = "status-badge status-idle";
-          byId("transferEta").textContent = "ETA: --";
           
-          // Stop cursor animation
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
             statusIndicator.classList.remove("active");
             statusIndicator.classList.add("idle");
           }
           
-          setStatus("✅ Receive complete - File ready for use");
+          // Instant Inbox refresh on 100% completion
+          await refreshInbox();
+
+          playSuccessChime();
+          markTransferCompleted(state.lastReceiveTotalBytes || 0, state.lastReceiveFileCount || 1, "Receive Complete — File Ready in Inbox 🎉");
+          setStatus("✅ Receive complete - File ready in inbox");
         }
         return;
       }
 
       if (state.currentOperation !== "receive") {
         state.transferStartTime = Date.now();
-        // Only set status once when receiving starts
-        setStatus(`📥 Receiving ${file.file_name}`);
+        setStatus(`📥 Receiving ${progress[0].file_name}`);
       }
       state.currentOperation = "receive";
       state.receiveTransfers = progress;
       byId("cancelTransfer").disabled = false;
       byId("transferBadge").textContent = "Receiving";
       byId("transferBadge").className = "status-badge status-sending";
-      updateRunningStatus(true); // Set light red color for running status
+      updateRunningStatus(true);
       byId("transferDetails").style.display = "block";
       showTransferSpinner();
-      showTransferProgress(); // This now shows movable circle instead of bar
+      showTransferProgress();
 
       const file = progress[0];
       state.transferId = file.transfer_id;
-      let pct = normalizePercent(file.progress_percent || 0);
+      state.lastReceiveTotalBytes = file.bytes_total || 0;
+      state.lastReceiveFileCount = progress.length || 1;
+
+      const bytesRecv = file.bytes_received || 0;
+      const bytesTot = file.bytes_total || 0;
+      
+      let pct = 0;
+      if (bytesTot > 0) {
+        if (bytesRecv >= bytesTot) {
+          pct = 99; // Finalizing on disk
+        } else {
+          pct = Math.min(98, Math.floor((bytesRecv / bytesTot) * 98));
+        }
+      }
       pct = Math.max(pct, state.lastProgressPercent);
       state.lastProgressPercent = pct;
-      const speed = file.speed_mbps ? file.speed_mbps.toFixed(2) : "0.00";
-      const eta = file.eta_seconds ? `${file.eta_seconds.toFixed(1)}s` : "--";
-      const transferredText = `${fmtBytes(file.bytes_received || 0)} of ${fmtBytes(file.bytes_total || 0)}`;
-      const elapsed = state.transferStartTime
-        ? Math.round((Date.now() - state.transferStartTime) / 1000)
-        : 0;
-      const elapsedText = elapsed > 59 ? `${Math.floor(elapsed / 60)}m ${elapsed % 60}s` : `${elapsed}s`;
 
-      // Update movable circle color instead of bar
-      updateMovableCircleColor(pct);
-      // Remove bar and percentage updates
-      // byId("bar").style.width = `${pct}%`;
-      // byId("progressPercent").textContent = `${pct}%`;
-      // setProgressBubblePosition(pct);
-      byId("stats").innerHTML =
-        `Status: <span class="status-value">Receiving</span> | ${fmtBytes(file.bytes_received || 0)} of ${fmtBytes(file.bytes_total || 0)} | ${speed} MB/s | ${elapsedText}`;
-      setTransferProgressText(`Receiving ${file.file_name} — ${fmtBytes(file.bytes_received || 0)} of ${fmtBytes(file.bytes_total || 0)}`);
-      byId("transferEta").textContent = etaText;
-      byId("totalFileSize").textContent = fmtBytes(file.bytes_total);
-      byId("filesCompleted").textContent = 1;
-      setCurrentFileDetails(file.file_name, fmtBytes(file.bytes_total));
-      // Don't set status every second to avoid continuous messages
-      // setStatus(`Receiving ${file.file_name}`);
+      const speedMb = file.speed_mbps || 0;
+      const speedBps = speedMb * 1024 * 1024;
+      const etaSeconds = file.eta_seconds;
+
+      let etaText = "ETA: --";
+      if (etaSeconds !== null && etaSeconds !== undefined && Number.isFinite(etaSeconds) && etaSeconds >= 0) {
+        const m = Math.floor(etaSeconds / 60);
+        const s = Math.ceil(etaSeconds % 60);
+        etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+      }
+
+      const filesText = `1 / ${progress.length || 1}`;
+      updateProgressDisplay(pct, speedBps, bytesRecv, bytesTot, etaText, filesText);
+      setTransferProgressText(`Receiving ${file.file_name}`);
+
+      if (bytesRecv >= bytesTot) {
+        refreshInbox().catch(() => {});
+      }
     } catch (err) {
       // ignore transient receive polling errors
     }
@@ -1404,40 +1545,7 @@ function configureCopyButton() {
       e.preventDefault();
       e.stopPropagation();
       const url = urlBox.textContent.trim();
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard
-          .writeText(url)
-          .then(() => {
-            Toast.success("📋 URL Copied to Clipboard");
-            const originalText = copyBtn.textContent;
-            copyBtn.textContent = "✓";
-            copyBtn.style.background = "#10b981";
-            setTimeout(() => {
-              copyBtn.textContent = originalText;
-              copyBtn.style.background = "";
-            }, 2000);
-          })
-          .catch(() => {
-            Toast.error("Failed to copy URL");
-          });
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = url;
-        document.body.appendChild(textarea);
-        textarea.select();
-        try {
-          document.execCommand("copy");
-          Toast.success("📋 URL Copied to Clipboard");
-          copyBtn.textContent = "✓";
-          setTimeout(() => {
-            copyBtn.textContent = originalText;
-          }, 2000);
-        } catch (err) {
-          Toast.error("Failed to copy URL");
-        }
-        document.body.removeChild(textarea);
-      }
+      window.copyToClipboard(url);
     });
   }
 }
@@ -1455,17 +1563,17 @@ async function bootstrap() {
   if (localTcpPortEl) localTcpPortEl.textContent = data.tcp_port;
 
   const urlListDiv = byId("urlList");
-  urlListDiv.innerHTML = "";
-
-  // Only show current IP in URL list
-  if (data.ip && data.app_port) {
-    const urlItem = document.createElement("div");
-    urlItem.className = "url-item";
-    urlItem.innerHTML = `
-      <code>http://${data.ip}:${data.app_port}</code>
-      <button class="copy-btn" title="Copy URL" onclick="copyToClipboard('http://${data.ip}:${data.app_port}')">📋</button>
-    `;
-    urlListDiv.appendChild(urlItem);
+  if (urlListDiv) {
+    urlListDiv.innerHTML = "";
+    if (data.ip && data.app_port) {
+      const urlItem = document.createElement("div");
+      urlItem.className = "url-item";
+      urlItem.innerHTML = `
+        <code>http://${data.ip}:${data.app_port}</code>
+        <button class="copy-btn btn-sm" title="Copy URL" onclick="window.copyToClipboard('http://${data.ip}:${data.app_port}')">📋 Copy</button>
+      `;
+      urlListDiv.appendChild(urlItem);
+    }
   }
 
   await refreshOutbox();
@@ -1497,101 +1605,93 @@ function configureThemeToggle() {
   });
 }
 
-window.copyToClipboard = function(text) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      Toast.success("📋 URL Copied to Clipboard");
-    }).catch(() => {
-      Toast.error("Failed to copy URL");
-    });
+window.copyToClipboard = function (text) {
+  if (!text) return;
+  const cleanUrl = text.trim();
+
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard
+      .writeText(cleanUrl)
+      .then(() => {
+        Toast.success("📋 URL Copied to Clipboard");
+      })
+      .catch(() => {
+        fallbackCopyText(cleanUrl);
+      });
   } else {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      document.execCommand("copy");
-      Toast.success("📋 URL Copied to Clipboard");
-    } catch (err) {
-      Toast.error("Failed to copy URL");
-    }
-    document.body.removeChild(textarea);
+    fallbackCopyText(cleanUrl);
   }
 };
 
+function fallbackCopyText(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.width = "2em";
+  textarea.style.height = "2em";
+  textarea.style.padding = "0";
+  textarea.style.border = "none";
+  textarea.style.outline = "none";
+  textarea.style.boxShadow = "none";
+  textarea.style.background = "transparent";
+  textarea.setAttribute("readonly", "");
+  document.body.appendChild(textarea);
+
+  textarea.focus();
+  textarea.select();
+  textarea.setSelectionRange(0, 999999);
+
+  let success = false;
+  try {
+    success = document.execCommand("copy");
+  } catch (e) {
+    success = false;
+  }
+  document.body.removeChild(textarea);
+
+  if (success) {
+    Toast.success("📋 URL Copied to Clipboard");
+  } else {
+    window.prompt("Copy URL manually:", text);
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
-  console.log("DOM Content Loaded - setting up event listeners");
-  
-  // Check if elements exist
-  const dropzone = byId("dropzone");
-  const fileInput = byId("fileInput");
-  const connectBtn = byId("connectPeer");
-  const peerIpInput = byId("peerIp");
-  
-  console.log("Elements found:", {
-    dropzone: !!dropzone,
-    fileInput: !!fileInput,
-    connectBtn: !!connectBtn,
-    peerIpInput: !!peerIpInput
-  });
-  
   configureDropzone();
   configureCopyButton();
   configureThemeToggle();
 
-  let allIps = [];
-  let appPort = 5000;
-
-  // Fetch all IPs for the Show All IPs box
-  const loadIpsData = async () => {
-    try {
-      const response = await fetch("/api/local-info");
-      const data = await response.json();
-      allIps = data.all_ips || [];
-      appPort = data.app_port;
-    } catch (err) {
-      console.error("Failed to load IPs data:", err);
-      allIps = [];
-    }
-  };
-
+  // Show All IPs button
   const showAllIpsBtn = byId("showAllIps");
   if (showAllIpsBtn) {
     showAllIpsBtn.addEventListener("click", async () => {
-      console.log("Show All IPs button clicked");
-      // Load fresh data each time to ensure we have the latest IPs
-      await loadIpsData();
-      
       const allIpsBox = byId("allIpsBox");
+      if (!allIpsBox) return;
+
       if (allIpsBox.style.display === "none" || !allIpsBox.style.display) {
-        // Get current IP to exclude it from the list
-        const currentIp = window.location.hostname;
-        console.log("Current IP:", currentIp);
-        console.log("All IPs loaded:", allIps);
-        
-        // Filter out current IP and invalid IPs
-        const filteredIps = allIps.filter(ip => 
-          ip !== currentIp && 
-          !ip.startsWith('127.') && 
-          !ip.startsWith('::') && 
-          !ip.startsWith('fe80:') &&
-          ip !== '0.0.0.0'
-        );
-        
-        console.log("Filtered IPs:", filteredIps);
-        
-        if (filteredIps.length === 0) {
-          allIpsBox.innerHTML = "<p style='color: #64748b;'>No additional IPs found</p>";
-        } else {
-          allIpsBox.innerHTML = filteredIps
-            .map(
-              (ip) =>
-                `<div style="margin-bottom:4px;"><code>http://${ip}:${appPort}</code> <button class='copy-btn' onclick='copyToClipboard("http://${ip}:${appPort}")'>📋</button></div>`
-            )
-            .join("");
+        try {
+          const res = await fetch("/api/local-info");
+          const data = await res.json();
+          const ips = data.all_ips || [];
+          const port = data.app_port || 5000;
+          
+          if (!ips.length) {
+            allIpsBox.innerHTML = "<p style='color: #64748b; margin-top: 6px;'>No additional network IPs found</p>";
+          } else {
+            allIpsBox.innerHTML = ips
+              .map(
+                (ip) =>
+                  `<div style="margin-bottom:6px; display:flex; gap:8px; align-items:center;"><code>http://${ip}:${port}</code> <button class='copy-btn btn-sm' onclick='window.copyToClipboard("http://${ip}:${port}")'>📋 Copy</button></div>`
+              )
+              .join("");
+          }
+          allIpsBox.style.display = "block";
+          showAllIpsBtn.textContent = "Hide All IPs";
+        } catch (e) {
+          Toast.error("Failed to load network IPs");
         }
-        allIpsBox.style.display = "block";
-        showAllIpsBtn.textContent = "Hide All IPs";
       } else {
         allIpsBox.style.display = "none";
         showAllIpsBtn.textContent = "Show All IPs";
@@ -1599,57 +1699,33 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const sendBtn = byId("sendFiles");
-  const deleteSelectedOutboxBtn = byId("deleteSelectedOutbox");
-  const deleteAllOutboxBtn = byId("deleteAllOutbox");
-  const deleteSelectedInboxBtn = byId("deleteSelectedInbox");
-  const deleteAllInboxBtn = byId("deleteAllInbox");
-
+  // Connect & Send buttons
+  const connectBtn = byId("connectPeer");
   if (connectBtn) {
     connectBtn.addEventListener("click", connectPeer);
     addButtonClickAnimation(connectBtn);
   }
 
+  const sendBtn = byId("sendFiles");
   if (sendBtn) {
     sendBtn.addEventListener("click", sendFiles);
     addButtonClickAnimation(sendBtn);
   }
 
-  if (deleteSelectedOutboxBtn) {
-    deleteSelectedOutboxBtn.addEventListener("click", deleteSelectedOutbox);
+  // Outbox control buttons
+  const downloadSelectedOutboxBtn = byId("downloadSelectedOutbox");
+  if (downloadSelectedOutboxBtn) {
+    downloadSelectedOutboxBtn.addEventListener("click", () => openDownloadModal("outbox"));
   }
 
-  if (deleteAllOutboxBtn) {
-    deleteAllOutboxBtn.addEventListener("click", deleteAllOutbox);
-  }
+  const deleteSelectedOutboxBtn = byId("deleteSelectedOutbox");
+  if (deleteSelectedOutboxBtn) deleteSelectedOutboxBtn.addEventListener("click", deleteSelectedOutbox);
+
+  const deleteAllOutboxBtn = byId("deleteAllOutbox");
+  if (deleteAllOutboxBtn) deleteAllOutboxBtn.addEventListener("click", deleteAllOutbox);
 
   const selectAllOutboxBtn = byId("selectAllOutbox");
-  if (selectAllOutboxBtn) {
-    selectAllOutboxBtn.addEventListener("click", toggleSelectAllOutbox);
-  }
-
-  const selectAllInboxBtn = byId("selectAllInbox");
-  if (selectAllInboxBtn) {
-    selectAllInboxBtn.addEventListener("click", toggleSelectAllInbox);
-  }
-
-  const cancelTransferBtn = byId("cancelTransfer");
-  if (cancelTransferBtn) {
-    cancelTransferBtn.addEventListener("click", cancelCurrentTransfer);
-  }
-
-  if (deleteSelectedInboxBtn) {
-    deleteSelectedInboxBtn.addEventListener("click", deleteSelectedInbox);
-  }
-
-  const downloadSelectedInboxBtn = byId("downloadSelectedInbox");
-  if (downloadSelectedInboxBtn) {
-    downloadSelectedInboxBtn.addEventListener("click", downloadSelectedInbox);
-  }
-
-  if (deleteAllInboxBtn) {
-    deleteAllInboxBtn.addEventListener("click", deleteAllInbox);
-  }
+  if (selectAllOutboxBtn) selectAllOutboxBtn.addEventListener("click", toggleSelectAllOutbox);
 
   const refreshOutboxBtn = byId("refreshOutbox");
   if (refreshOutboxBtn) {
@@ -1663,6 +1739,37 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Inbox control buttons
+  const selectAllInboxBtn = byId("selectAllInbox");
+  if (selectAllInboxBtn) selectAllInboxBtn.addEventListener("click", toggleSelectAllInbox);
+
+  const downloadSelectedInboxBtn = byId("downloadSelectedInbox");
+  if (downloadSelectedInboxBtn) {
+    downloadSelectedInboxBtn.addEventListener("click", () => openDownloadModal("inbox"));
+  }
+
+  // Download Modal controls
+  const closeDownloadModalBtn = byId("closeDownloadModal");
+  const downloadModal = byId("downloadModal");
+  if (closeDownloadModalBtn && downloadModal) {
+    closeDownloadModalBtn.addEventListener("click", closeDownloadModal);
+    downloadModal.addEventListener("click", (e) => {
+      if (e.target === downloadModal) closeDownloadModal();
+    });
+  }
+
+  const downloadAsZipBtn = byId("downloadAsZipBtn");
+  if (downloadAsZipBtn) downloadAsZipBtn.addEventListener("click", downloadSelectedAsZip);
+
+  const downloadIndividuallyBtn = byId("downloadIndividuallyBtn");
+  if (downloadIndividuallyBtn) downloadIndividuallyBtn.addEventListener("click", downloadSelectedIndividually);
+
+  const deleteSelectedInboxBtn = byId("deleteSelectedInbox");
+  if (deleteSelectedInboxBtn) deleteSelectedInboxBtn.addEventListener("click", deleteSelectedInbox);
+
+  const deleteAllInboxBtn = byId("deleteAllInbox");
+  if (deleteAllInboxBtn) deleteAllInboxBtn.addEventListener("click", deleteAllInbox);
+
   const refreshInboxBtn = byId("refreshInbox");
   if (refreshInboxBtn) {
     refreshInboxBtn.addEventListener("click", async () => {
@@ -1672,6 +1779,104 @@ window.addEventListener("DOMContentLoaded", () => {
       } catch (err) {
         Toast.error("Failed to refresh inbox");
       }
+    });
+  }
+
+  const cancelTransferBtn = byId("cancelTransfer");
+  if (cancelTransferBtn) cancelTransferBtn.addEventListener("click", cancelCurrentTransfer);
+
+  // QR Code Modal handling
+  const openQrBtn = byId("openQrBtn");
+  const closeQrModalBtn = byId("closeQrModal");
+  const qrModal = byId("qrModal");
+  const qrCodeImg = byId("qrCodeImg");
+  const qrCanvas = byId("qrCanvas");
+  const copyQrUrlBtn = byId("copyQrUrlBtn");
+  const openQrUrlLink = byId("openQrUrlLink");
+
+  if (openQrBtn && qrModal) {
+    openQrBtn.addEventListener("click", () => {
+      let hostUrlText = byId("localUrl") ? byId("localUrl").textContent.trim() : "";
+      if (!hostUrlText.startsWith("http://") && !hostUrlText.startsWith("https://")) {
+        hostUrlText = `http://${hostUrlText}`;
+      }
+
+      const qrUrlText = byId("qrUrlText");
+      if (qrUrlText) qrUrlText.textContent = hostUrlText;
+      if (openQrUrlLink) openQrUrlLink.href = hostUrlText;
+
+      // Render high quality QR code for Google Lens / Camera auto-detection
+      if (qrCanvas && window.QRCode) {
+        qrCanvas.innerHTML = "";
+        qrCanvas.style.display = "block";
+        if (qrCodeImg) qrCodeImg.style.display = "none";
+        try {
+          QRCode.toCanvas(hostUrlText, { width: 260, margin: 2 }, function (err, canvas) {
+            if (!err && canvas) {
+              qrCanvas.appendChild(canvas);
+            } else if (qrCodeImg) {
+              qrCanvas.style.display = "none";
+              qrCodeImg.style.display = "block";
+              qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+            }
+          });
+        } catch (e) {
+          if (qrCodeImg) {
+            qrCanvas.style.display = "none";
+            qrCodeImg.style.display = "block";
+            qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+          }
+        }
+      } else if (qrCodeImg) {
+        if (qrCanvas) qrCanvas.style.display = "none";
+        qrCodeImg.style.display = "block";
+        qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+      }
+
+      qrModal.classList.remove("hidden");
+    });
+  }
+
+  if (copyQrUrlBtn) {
+    copyQrUrlBtn.addEventListener("click", () => {
+      const qrUrlText = byId("qrUrlText");
+      if (qrUrlText) window.copyToClipboard(qrUrlText.textContent.trim());
+    });
+  }
+
+  if (closeQrModalBtn && qrModal) {
+    closeQrModalBtn.addEventListener("click", () => {
+      qrModal.classList.add("hidden");
+    });
+    qrModal.addEventListener("click", (e) => {
+      if (e.target === qrModal) qrModal.classList.add("hidden");
+    });
+  }
+
+  // Inbox Search input listener
+  const inboxSearchInput = byId("inboxSearch");
+  if (inboxSearchInput) {
+    inboxSearchInput.addEventListener("input", () => {
+      renderInbox(state.inboxFiles || []);
+    });
+  }
+
+  // Dropzone drag highlight effect
+  const dropzoneEl = byId("dropzone");
+  if (dropzoneEl) {
+    ['dragenter', 'dragover'].forEach(eventName => {
+      dropzoneEl.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzoneEl.classList.add('drag-active');
+      }, false);
+    });
+    ['dragleave', 'drop'].forEach(eventName => {
+      dropzoneEl.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzoneEl.classList.remove('drag-active');
+      }, false);
     });
   }
 
@@ -1706,3 +1911,4 @@ window.addEventListener("DOMContentLoaded", () => {
     startAutoRefresh();
   }, 1000);
 });
+

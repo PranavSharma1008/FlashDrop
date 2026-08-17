@@ -1,5 +1,6 @@
 const state = {
   peerIp: "",
+  localIp: "",
   tcpPort: 9009,
   localAppPort: 5000,
   localTcpPort: 9009,
@@ -135,9 +136,8 @@ function normalizePercent(value) {
   return Math.min(Math.max(pct, 0), 100);
 }
 
-// Remove direct status text update, use toast instead
 function setStatus(text) {
-  Toast.info(text, 2000);
+  // No-op to avoid duplicate toast notifications
 }
 
 function setButtonLoading(btn, isLoading) {
@@ -1095,7 +1095,6 @@ async function connectPeer() {
 
   if (!peerIpInput) {
     Toast.error("Please enter receiver IP");
-    setStatus("Enter receiver IP first.");
     return;
   }
 
@@ -1110,7 +1109,6 @@ async function connectPeer() {
 
   const connectBtn = byId("connectPeer");
   setButtonLoading(connectBtn, true);
-  Toast.info("🔗 Connecting to peer...");
 
   try {
     const payload = { ip: cleanIp, peer_ip: cleanIp };
@@ -1130,16 +1128,13 @@ async function connectPeer() {
       state.peerTcpPort = res.peer ? res.peer.tcp_port : 9009;
       updateConnectionStatus(true, state.peerIp);
       Toast.success(`Connected to peer ${state.peerIp}`);
-      setStatus(`Connected to peer ${state.peerIp}:${state.peerTcpPort}`);
     } else {
       updateConnectionStatus(false);
       Toast.error(`Connection failed: ${res.error || "Peer unreachable"}`);
-      setStatus(`Connection failed: ${res.error || "Peer unreachable"}`);
     }
   } catch (err) {
     updateConnectionStatus(false);
     Toast.error(`Connection failed: ${err.message}`);
-    setStatus(`Connection failed: ${err.message}`);
   } finally {
     setButtonLoading(connectBtn, false);
   }
@@ -1540,18 +1535,24 @@ function configureCopyButton() {
   const copyBtn = byId("copyUrlBtn");
   const urlBox = byId("localUrl");
 
-  if (copyBtn && urlBox) {
+  if (copyBtn) {
     copyBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const url = urlBox.textContent.trim();
-      window.copyToClipboard(url);
+      let ip = state.localIp;
+      if (!ip && urlBox) {
+        let text = urlBox.textContent.trim();
+        text = text.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0];
+        ip = text;
+      }
+      window.copyToClipboard(ip, "📋 IP Address Copied to Clipboard");
     });
   }
 }
 
 async function bootstrap() {
   const data = await fetchJSON("/api/local-info");
+  state.localIp = data.ip;
   state.localAppPort = data.app_port;
   state.localTcpPort = data.tcp_port;
   const hostUrl = `http://${data.ip}:${data.app_port}`;
@@ -1570,7 +1571,7 @@ async function bootstrap() {
       urlItem.className = "url-item";
       urlItem.innerHTML = `
         <code>http://${data.ip}:${data.app_port}</code>
-        <button class="copy-btn btn-sm" title="Copy URL" onclick="window.copyToClipboard('http://${data.ip}:${data.app_port}')">📋 Copy</button>
+        <button class="copy-btn btn-sm" title="Copy IP" onclick="window.copyToClipboard('${data.ip}', '📋 IP Address Copied to Clipboard')">📋 Copy IP</button>
       `;
       urlListDiv.appendChild(urlItem);
     }
@@ -1605,25 +1606,25 @@ function configureThemeToggle() {
   });
 }
 
-window.copyToClipboard = function (text) {
+window.copyToClipboard = function (text, message = "📋 Copied to Clipboard") {
   if (!text) return;
-  const cleanUrl = text.trim();
+  const cleanText = text.trim();
 
   if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
     navigator.clipboard
-      .writeText(cleanUrl)
+      .writeText(cleanText)
       .then(() => {
-        Toast.success("📋 URL Copied to Clipboard");
+        Toast.success(message);
       })
       .catch(() => {
-        fallbackCopyText(cleanUrl);
+        fallbackCopyText(cleanText, message);
       });
   } else {
-    fallbackCopyText(cleanUrl);
+    fallbackCopyText(cleanText, message);
   }
 };
 
-function fallbackCopyText(text) {
+function fallbackCopyText(text, message = "📋 Copied to Clipboard") {
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.style.position = "fixed";
@@ -1652,9 +1653,9 @@ function fallbackCopyText(text) {
   document.body.removeChild(textarea);
 
   if (success) {
-    Toast.success("📋 URL Copied to Clipboard");
+    Toast.success(message);
   } else {
-    window.prompt("Copy URL manually:", text);
+    window.prompt("Copy manually:", text);
   }
 }
 
@@ -1683,7 +1684,7 @@ window.addEventListener("DOMContentLoaded", () => {
             allIpsBox.innerHTML = ips
               .map(
                 (ip) =>
-                  `<div style="margin-bottom:6px; display:flex; gap:8px; align-items:center;"><code>http://${ip}:${port}</code> <button class='copy-btn btn-sm' onclick='window.copyToClipboard("http://${ip}:${port}")'>📋 Copy</button></div>`
+                  `<div style="margin-bottom:6px; display:flex; gap:8px; align-items:center;"><code>http://${ip}:${port}</code> <button class='copy-btn btn-sm' onclick='window.copyToClipboard("${ip}", "📋 IP Address Copied to Clipboard")' title="Copy IP">📋 Copy IP</button></div>`
               )
               .join("");
           }
@@ -1840,7 +1841,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if (copyQrUrlBtn) {
     copyQrUrlBtn.addEventListener("click", () => {
       const qrUrlText = byId("qrUrlText");
-      if (qrUrlText) window.copyToClipboard(qrUrlText.textContent.trim());
+      if (qrUrlText) window.copyToClipboard(qrUrlText.textContent.trim(), "📋 URL Copied to Clipboard");
     });
   }
 

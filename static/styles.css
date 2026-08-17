@@ -1100,19 +1100,6 @@ body {
   -webkit-text-fill-color: transparent;
 }
 
-.brand-badge {
-  font-size: 0.72rem;
-  font-weight: 700;
-  padding: 4px 8px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
-  color: #ffffff;
-  margin-left: 6px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3);
-}
-
 /* Host IP Box & QR Button */
 .host-ip-wrapper {
   margin-bottom: 16px;

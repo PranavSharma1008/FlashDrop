@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>FlashDrop - P2P File Sharing</title>
+    <title>FlashDrop - Fast Local P2P File Sharing</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
   </head>
@@ -19,21 +19,25 @@
     <div id="qrModal" class="modal-overlay hidden">
       <div class="modal-card">
         <div class="modal-header">
-          <h3>📱 Scan QR Code to Connect</h3>
-          <button id="closeQrModal" class="modal-close-btn">&times;</button>
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">📱</span>
+            <h3>Scan to Connect</h3>
+          </div>
+          <button id="closeQrModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
         </div>
         <div class="modal-body">
-          <p class="modal-subtitle">Scan with <strong>Google Lens</strong> or <strong>Camera</strong> to open automatically in Chrome/Safari</p>
+          <p class="modal-subtitle">Point your Camera or Google Lens to instantly open FlashDrop on another phone or computer.</p>
           <div id="qrCodeContainer" class="qr-container">
             <div id="qrCanvas"></div>
             <img id="qrCodeImg" src="" alt="QR Code" style="display:none;" />
           </div>
           <div class="qr-url-display">
+            <span class="qr-url-label">Direct Peer URL</span>
             <code id="qrUrlText">http://{{ local_ip }}:{{ app_port }}</code>
           </div>
-          <div class="qr-actions" style="display: flex; gap: 10px; justify-content: center; margin-top: 14px;">
+          <div class="qr-actions">
             <button id="copyQrUrlBtn" class="btn btn-secondary btn-sm">📋 Copy Link</button>
-            <a id="openQrUrlLink" href="#" target="_blank" class="btn btn-success btn-sm" style="text-decoration: none;">🚀 Open in Browser</a>
+            <a id="openQrUrlLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">🚀 Open in Browser</a>
           </div>
         </div>
       </div>
@@ -43,26 +47,29 @@
     <div id="downloadModal" class="modal-overlay hidden">
       <div class="modal-card download-modal-card">
         <div class="modal-header">
-          <h3 id="downloadModalTitle">📥 Download Selected Files</h3>
-          <button id="closeDownloadModal" class="modal-close-btn">&times;</button>
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">📥</span>
+            <h3 id="downloadModalTitle">Download Selected Files</h3>
+          </div>
+          <button id="closeDownloadModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
         </div>
         <div class="modal-body">
-          <p id="downloadModalSubtitle" class="modal-subtitle">Choose format to download <strong><span id="downloadSelectedCount">0</span> selected file(s)</strong></p>
-          
+          <p id="downloadModalSubtitle" class="modal-subtitle">
+            Choose format to download <strong><span id="downloadSelectedCount">0</span> selected file(s)</strong>
+          </p>
           <div class="download-options-grid">
             <button id="downloadAsZipBtn" class="download-option-card option-zip">
               <div class="option-icon">📦</div>
               <div class="option-details">
                 <span class="option-title">Download as ZIP Archive (.zip)</span>
-                <span class="option-desc">Best for 130+ files! Bundles all selected files into 1 compressed ZIP file.</span>
+                <span class="option-desc">Fast bundle! Bundles all selected files into 1 compressed archive.</span>
               </div>
             </button>
-
             <button id="downloadIndividuallyBtn" class="download-option-card option-individual">
               <div class="option-icon">📁</div>
               <div class="option-details">
                 <span class="option-title">Download Files Individually</span>
-                <span class="option-desc">Downloads files one by one directly into your device's Downloads folder.</span>
+                <span class="option-desc">Downloads files directly into your device's Downloads folder.</span>
               </div>
             </button>
           </div>
@@ -71,16 +78,30 @@
     </div>
 
     <div class="container">
+      <!-- Navbar / Header -->
       <header class="header">
         <div class="header-top">
-          <div class="header-content">
-            <h1 class="brand-logo">
-              <span class="brand-icon">⚡</span>
-              <span class="brand-text-green">Flash</span><span class="brand-text-red">Drop</span>
-            </h1>
+          <a href="{{ url_for('home') }}" class="brand-logo">
+            <div class="brand-symbol">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+            </div>
+            <span class="brand-name">FlashDrop</span>
+            <span class="brand-badge">P2P LAN</span>
+          </a>
+
+          <!-- Host IP Pill in Header -->
+          <div class="header-network-pill">
+            <span class="status-indicator idle"></span>
+            <span>Your IP:</span>
+            <code id="localUrl">{{ local_ip }}:{{ app_port }}</code>
+            <button class="header-icon-btn" id="copyUrlBtn" title="Copy IP">📋 Copy</button>
+            <button class="header-icon-btn" id="openQrBtn" title="Show QR Code">📱 QR Code</button>
           </div>
+
           <div class="header-actions">
-            <button id="themeToggle" class="btn btn-secondary theme-btn" title="Toggle Theme">
+            <button id="themeToggle" class="theme-toggle-btn" title="Toggle Night Shift">
               <span class="theme-icon">🌙</span>
               <span class="theme-text">Night Shift</span>
             </button>
@@ -88,169 +109,185 @@
         </div>
       </header>
 
-      <div class="grid">
-        <!-- Connect to Peer Card -->
-        <section class="card connect-card" id="connectSection"> 
-          <div class="card-header connect-header-row">
-            <h3>🔗 Connect to Peer</h3>
-            <span class="status-badge connection-status status-disconnected" id="connectionStatus">Disconnected</span>
-          </div>
-          <p class="card-subtitle">Share your IP with peers to receive & send files securely</p>
-          
-          <div class="host-ip-wrapper">
-            <p class="ip-label">Your Host IP Address:</p>
-            <div class="url-box">
-              <code id="localUrl">{{ local_ip }}:{{ app_port }}</code>
-              <div class="url-box-actions">
-                <button class="copy-btn" id="copyUrlBtn" title="Copy IP">📋 Copy</button>
-                <button class="qr-btn" id="openQrBtn" title="Show QR Code">📱 QR Code</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Radar Pulse Animation Visual -->
-          <div class="radar-container" id="radarVisual">
-            <div class="radar-circle circle-1"></div>
-            <div class="radar-circle circle-2"></div>
-            <div class="radar-circle circle-3"></div>
-            <div class="radar-center">📡 Network Ready</div>
-          </div>
-
-          <div id="allUrls" class="url-list" style="display: none;">
-            <p>Alternative URLs (if primary is unreachable):</p>
-            <div id="urlList"></div>
-          </div>
-          <button id="showAllIps" class="btn btn-secondary btn-sm" style="margin-bottom: 10px;">Show All IPs</button>
-          <div id="allIpsBox" style="display:none; margin-bottom: 10px;"></div>
-          
-          <div class="connect-form">
-            <div class="input-group full-width">
-              <label for="peerIp">Receiver IP Address</label>
-              <input id="peerIp" placeholder="e.g. 192.168.1.8" class="ip-input big-input" />
-            </div>
-            <button id="connectPeer" type="button" class="btn btn-success connect-button">
-              <span class="btn-text">Connect to Peer</span>
-              <span class="btn-spinner"></span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Upload & Send Card -->
-        <section class="card upload-card" id="uploadSection">
-          <div class="card-header">
-            <h3>📤 Upload & Send</h3>
-            <span class="file-count-badge" id="fileCountBadge">0</span>
-          </div>
-          <p class="card-subtitle">Select files and send them directly to connected peers</p>
-          <input type="file" id="fileInput" multiple style="display: none;" />
-          <div id="dropzone" class="dropzone">
-            <div class="dropzone-icon big-folder">📁</div>
-            <p class="dropzone-text">Drag & drop files here or <span class="dropzone-link">browse files</span></p>
-            <p class="dropzone-subtext">Supports any file format & size</p>
-          </div>
-          
-          <div class="upload-controls-row">
-            <div class="btn-group-responsive">
-              <button id="selectAllOutbox" class="btn btn-secondary btn-sm">Select All</button>
-              <button id="downloadSelectedOutbox" class="btn btn-secondary btn-sm">📥 Download Selected</button>
-              <button id="deleteSelectedOutbox" class="btn btn-secondary btn-sm">Delete Selected</button>
-              <button id="deleteAllOutbox" class="btn btn-danger-outline btn-sm">Delete All</button>
-              <button id="refreshOutbox" class="btn btn-secondary btn-sm">🔄 Refresh</button>
-            </div>
-          </div>
-          
-          <div class="file-list">
-            <div class="file-list-header">
-              <h4>📦 Outbox Files</h4>
-            </div>
-            <div class="scrollable-list">
-              <ul id="outboxList" class="file-items"></ul>
-            </div>
-            <button id="sendFiles" type="button" class="btn btn-success send-files-btn" style="margin-top: 12px;">
-              <span class="btn-text">Send Selected Files</span>
-              <span class="btn-spinner"></span>
-            </button>
-          </div>
-        </section>
-
-        <!-- Transfer Status Card -->
-        <section class="card status-card" id="statusSection">
-          <div class="card-header">
-            <h3>📊 Transfer Status</h3>
-            <div class="header-status-group">
-              <span id="speedBadge" class="speed-badge hidden">⚡ 0 MB/s</span>
-              <span class="status-indicator idle"></span>
-            </div>
-          </div>
-          <p class="card-subtitle">Real-time transfer progress, speed gauge & statistics</p>
-          
-          <div class="transfer-meta">
+      <!-- Transfer Status Monitor (Smart HUD) -->
+      <section class="transfer-hud-card" id="statusSection">
+        <div class="transfer-hud-header">
+          <div class="hud-title-group">
+            <span class="status-indicator idle"></span>
+            <h3 class="hud-title">Transfer Status</h3>
             <span id="transferBadge" class="status-badge status-idle">Idle</span>
-            <span id="transferEta" class="eta-text">ETA: --</span>
-            <button id="cancelTransfer" class="btn btn-success transfer-cancel" disabled>Cancel</button>
+            <span id="speedBadge" class="speed-badge hidden">⚡ 0 MB/s</span>
           </div>
-          
-          <div id="transferDetails" class="transfer-details" style="display: block;">
-            <div class="stats-grid">
-              <div class="stat-card">
-                <span class="stat-label">Progress / Current File</span>
-                <span class="stat-value" id="currentFileSize">0 B / 0 B (0%)</span>
-              </div>
-              <div class="stat-card">
-                <span class="stat-label">Total Transfer Size</span>
-                <span class="stat-value" id="totalFileSize">0 B</span>
-              </div>
-              <div class="stat-card">
-                <span class="stat-label">Files Progress</span>
-                <span class="stat-value" id="filesCompleted">0 / 0</span>
-              </div>
+          <div class="hud-meta-group">
+            <span id="transferEta" class="eta-text">ETA: --</span>
+            <button id="cancelTransfer" class="cancel-btn" disabled>Cancel</button>
+          </div>
+        </div>
+
+        <div class="hud-progress-wrapper">
+          <div class="progress hidden">
+            <div id="bar" class="bar"></div>
+          </div>
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span id="progressPercent" class="progress-pct hidden">0%</span>
+            <span id="currentFileName" class="hud-filename" style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;"></span>
+          </div>
+          <div id="movableCircle" class="hidden" style="display:none;"></div>
+        </div>
+
+        <div id="transferDetails" class="transfer-details-wrap">
+          <div class="hud-stats-grid">
+            <div class="hud-stat-item">
+              <span class="stat-label">Progress / Current File</span>
+              <span class="stat-value" id="currentFileSize">0 B / 0 B (0%)</span>
+            </div>
+            <div class="hud-stat-item">
+              <span class="stat-label">Total Transfer Size</span>
+              <span class="stat-value" id="totalFileSize">0 B</span>
+            </div>
+            <div class="hud-stat-item">
+              <span class="stat-label">Files Completed</span>
+              <span class="stat-value" id="filesCompleted">0 / 0</span>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- Main Workspace Grid (2 Columns: Sender on Left, Receiver/Inbox on Right) -->
+      <main class="workspace-grid">
+        <!-- Left Column: Send & Outbox -->
+        <section class="card workspace-column-card upload-card" id="uploadSection">
+          <div class="card-header">
+            <div class="card-title-wrap">
+              <span style="font-size: 1.3rem;">📤</span>
+              <h3>Send Files</h3>
+            </div>
+            <span class="counter-badge" id="fileCountBadge">0</span>
+          </div>
+          <p class="card-subtitle">Drop files here to send directly to connected peers over Wi-Fi</p>
+
+          <input type="file" id="fileInput" multiple style="display: none;" />
+
+          <div id="dropzone" class="dropzone">
+            <div class="dropzone-illustration">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <p class="dropzone-title">Drag & drop files here or <span class="dropzone-link">browse</span></p>
+            <p class="dropzone-subtext">No file size limit · Secure direct peer-to-peer</p>
+            <div class="dropzone-chips">
+              <span class="dropzone-chip">Photos</span>
+              <span class="dropzone-chip">Videos</span>
+              <span class="dropzone-chip">Documents</span>
+              <span class="dropzone-chip">Archives</span>
+            </div>
+          </div>
+
+          <!-- Outbox Controls Toolbar -->
+          <div class="section-toolbar">
+            <span class="section-toolbar-title">Outbox Queue</span>
+            <div class="btn-group">
+              <button id="selectAllOutbox" class="btn btn-secondary btn-sm">Select All</button>
+              <button id="downloadSelectedOutbox" class="btn btn-secondary btn-sm">📥 Download</button>
+              <button id="deleteSelectedOutbox" class="btn btn-secondary btn-sm">Delete</button>
+              <button id="deleteAllOutbox" class="btn btn-danger-outline btn-sm">Clear All</button>
+              <button id="refreshOutbox" class="btn btn-secondary btn-sm" title="Refresh Outbox">🔄</button>
+            </div>
+          </div>
+
+          <!-- Outbox Files List -->
+          <div class="scrollable-list">
+            <ul id="outboxList" class="file-items"></ul>
+          </div>
+
+          <!-- Send Action Button -->
+          <button id="sendFiles" type="button" class="btn btn-success btn-send-main">
+            <span class="btn-text">⚡ Send Selected Files</span>
+            <span class="btn-spinner"></span>
+          </button>
         </section>
 
-        <!-- Receiver Inbox Card (Full Width) -->
-        <section class="card inbox-card inbox-full" id="inboxSection">
-          <div class="card-header">
-            <div class="inbox-header-title">
-              <h3>📥 Receiver Inbox</h3>
-              <span class="inbox-count-badge" id="inboxCountBadge">0</span>
+        <!-- Right Column: Peer Connect & Receiver Inbox -->
+        <div class="workspace-column">
+          <!-- Connect Card -->
+          <section class="card connect-card" id="connectSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">🔗</span>
+                <h3>Peer Connection</h3>
+              </div>
+              <span class="status-badge status-disconnected" id="connectionStatus">Disconnected</span>
             </div>
-            <div class="inbox-search-box">
-              <input type="text" id="inboxSearch" placeholder="🔍 Search received files..." class="inbox-search-input" />
-            </div>
-          </div>
-          <p class="card-subtitle">Files received securely from connected peers</p>
-          
-          <div class="file-list">
-            <div class="file-list-header">
-              <h4>Inbox Files</h4>
-              <div class="list-actions">
-                <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
-                <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">Download Selected</button>
-                <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete Selected</button>
-                <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Delete All</button>
-                <button id="refreshInbox" class="btn btn-secondary btn-sm">🔄 Refresh</button>
+            <p class="card-subtitle">Connect to a receiver device on the same local network</p>
+
+            <div class="connect-form">
+              <label class="input-label" for="peerIp">Receiver IP Address</label>
+              <div class="connect-input-row">
+                <input id="peerIp" placeholder="e.g. 192.168.1.8" class="ip-input" />
+                <button id="connectPeer" type="button" class="btn btn-primary" style="flex-shrink: 0; min-width: 120px;">
+                  <span class="btn-text">Connect</span>
+                  <span class="btn-spinner"></span>
+                </button>
               </div>
             </div>
+
+            <!-- Alternative URLs (Collapsible) -->
+            <div style="margin-top: 14px;">
+              <button id="showAllIps" class="btn btn-secondary btn-sm" style="width: auto;">Show All Network IPs</button>
+              <div id="allIpsBox" class="all-ips-container" style="display:none;"></div>
+              <div id="allUrls" class="url-list" style="display: none;">
+                <div id="urlList"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Receiver Inbox Card -->
+          <section class="card inbox-card" id="inboxSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📥</span>
+                <h3>Received Files</h3>
+              </div>
+              <span class="counter-badge" id="inboxCountBadge">0</span>
+            </div>
+            <p class="card-subtitle">Files received securely from connected peers</p>
+
+            <!-- Search & Actions Toolbar -->
+            <div class="section-toolbar">
+              <input type="text" id="inboxSearch" placeholder="🔍 Search received..." class="inbox-search-input" />
+              <div class="btn-group">
+                <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
+                <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">📥 Save</button>
+                <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete</button>
+                <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Clear All</button>
+                <button id="refreshInbox" class="btn btn-secondary btn-sm" title="Refresh Inbox">🔄</button>
+              </div>
+            </div>
+
+            <!-- Inbox Files List -->
             <div class="scrollable-list">
               <ul id="inboxList" class="file-items"></ul>
             </div>
+
             <div id="emptyInboxMessage" class="empty-message-box">
               <div class="empty-icon">📥</div>
               <p class="empty-title">No files received yet</p>
-              <p class="empty-subtitle">Connect with a peer or send files to see them listed here</p>
+              <p class="empty-subtitle">Received files will appear here ready to download</p>
             </div>
-          </div>
-        </section>
-      </div>
+          </section>
+        </div>
+      </main>
     </div>
 
-    <!-- Footer -->
+    <!-- Modern Minimal Footer -->
     <footer class="footer">
       <div class="footer-content">
         <div class="footer-info">
           <h3>FlashDrop</h3>
-          <p>Fast, secure, local peer-to-peer file sharing over your network</p>
+          <p>High-speed, zero-cloud peer-to-peer file sharing over your local Wi-Fi network.</p>
         </div>
         <div class="footer-links">
           <div class="footer-section">
@@ -278,7 +315,6 @@
       </div>
     </footer>
 
-    <script src="{{ url_for('static', filename='app.js') }}?v=7" defer></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=9" defer></script>
   </body>
 </html>
-

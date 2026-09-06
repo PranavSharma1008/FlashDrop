@@ -217,12 +217,37 @@ class TransferManager:
             return self.cancel_flags.get(transfer_id, False)
 
     def get_receiving_progress(self) -> list:
-        """Get progress of files currently being received"""
+        """Get progress of files currently actively being received"""
         with self._lock:
-            # Filter out completed transfers (older than 5 minutes)
             now = time.time()
-            active = [p for p in self.receiving_progress.values() if now - p.get("updated_at", now) < 300]
+            active = []
+            stale_keys = []
+            for key, p in self.receiving_progress.items():
+                updated_at = p.get("updated_at", now)
+                bytes_recv = p.get("bytes_received", 0)
+                bytes_tot = p.get("bytes_total", 0)
+                # If file finished receiving or has stalled for > 3 seconds, prune it
+                if (bytes_tot > 0 and bytes_recv >= bytes_tot) or (now - updated_at > 3):
+                    stale_keys.append(key)
+                else:
+                    active.append(p)
+            for k in stale_keys:
+                self.receiving_progress.pop(k, None)
             return active
+
+    def _remove_receiving_progress(self, peer_ip: str, file_name: str) -> None:
+        with self._lock:
+            key = f"{peer_ip}:{file_name}"
+            self.receiving_progress.pop(key, None)
+
+    def _clear_receiving_progress(self, transfer_id: str = None) -> None:
+        with self._lock:
+            if transfer_id:
+                keys = [k for k, v in self.receiving_progress.items() if v.get("transfer_id") == transfer_id]
+                for k in keys:
+                    self.receiving_progress.pop(k, None)
+            else:
+                self.receiving_progress.clear()
 
     def _update_receiving_progress(self, transfer_id: str, peer_ip: str, file_name: str, bytes_received: int, bytes_total: int) -> None:
         """Update progress for incoming file from peer"""
@@ -555,9 +580,11 @@ class TransferManager:
                         )
 
                     self._register_incoming_file(peer_ip, file_name, temp_path, expected_size)
+                    self._remove_receiving_progress(peer_ip, file_name)
                     _send_json_line(conn, {"ok": True})
 
                 except Exception as e:
+                    self._remove_receiving_progress(peer_ip, file_name)
                     if temp_path.exists():
                         temp_path.unlink()
                     _send_json_line(conn, {"ok": False, "error": str(e)})
@@ -565,6 +592,7 @@ class TransferManager:
 
         except Exception as exc:
             with self._lock:
+                self._clear_receiving_progress(transfer_id)
                 transfer = self.receiving_transfers.get(transfer_id)
                 if transfer:
                     if isinstance(exc, TransferCancelled):
@@ -577,14 +605,11 @@ class TransferManager:
             return
 
         with self._lock:
+            self._clear_receiving_progress(transfer_id)
             transfer = self.receiving_transfers.get(transfer_id)
             if transfer:
                 transfer["status"] = "completed"
                 transfer["ended_at"] = time.time()
-                transfer["bytes_received"] = transfer["bytes_total"]
-                elapsed = max(transfer["ended_at"] - transfer["started_at"], 0.001)
-                transfer["speed_mbps"] = (transfer["bytes_total"] / elapsed) / (1024 * 1024)
-                transfer["eta_seconds"] = 0
                 transfer["bytes_received"] = transfer["bytes_total"]
                 elapsed = max(transfer["ended_at"] - transfer["started_at"], 0.001)
                 transfer["speed_mbps"] = (transfer["bytes_total"] / elapsed) / (1024 * 1024)

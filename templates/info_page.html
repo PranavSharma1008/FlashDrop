@@ -10,14 +10,15 @@
     <div class="container info-page-wrap">
       <header class="header info-page-header">
         <div class="header-top">
-          <div class="header-content">
-            <h1>
-              <a href="{{ url_for('home') }}" class="info-brand-link">
-                <span style="color: #22c55e; font-weight: 900;">F</span><span style="color: #dc2626; font-weight: 900;">lash</span><span style="color: #22c55e; font-weight: 900;">D</span><span style="color: #dc2626; font-weight: 900;">rop</span>
-              </a>
-            </h1>
-          </div>
-          <a href="{{ url_for('home') }}" class="btn btn-secondary info-back-btn">Back to App</a>
+          <a href="{{ url_for('home') }}" class="brand-logo">
+            <div class="brand-symbol">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+            </div>
+            <span class="brand-name">FlashDrop</span>
+          </a>
+          <a href="{{ url_for('home') }}" class="btn btn-secondary btn-sm info-back-btn">← Back to App</a>
         </div>
       </header>
 

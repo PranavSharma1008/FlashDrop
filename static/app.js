@@ -219,7 +219,12 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
   if (transferBadge) {
     transferBadge.textContent = "Idle";
     transferBadge.className = "status-badge status-idle";
+    transferBadge.style.backgroundColor = "";
+    transferBadge.style.color = "";
   }
+
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = true;
 
   const etaEl = byId("transferEta");
   if (etaEl) etaEl.textContent = "ETA: --";
@@ -227,6 +232,16 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
   const speedBadge = byId("speedBadge");
   if (speedBadge) {
     speedBadge.classList.add("hidden");
+  }
+
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("active");
+    statusIndicator.classList.add("idle");
+  }
+
+  if (typeof hideTransferProgress === "function") {
+    hideTransferProgress();
   }
 
   if (totalBytes > 0) {
@@ -239,6 +254,11 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
     if (totalFileSizeEl) {
       totalFileSizeEl.textContent = fmtBytes(totalBytes);
     }
+  } else {
+    const currentFileSizeEl = byId("currentFileSize");
+    if (currentFileSizeEl) currentFileSizeEl.textContent = "0 B / 0 B (0%)";
+    const totalFileSizeEl = byId("totalFileSize");
+    if (totalFileSizeEl) totalFileSizeEl.textContent = "0 B";
   }
 
   if (totalFiles > 0) {
@@ -246,6 +266,9 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
     if (filesCompletedEl) {
       filesCompletedEl.textContent = `${totalFiles} / ${totalFiles}`;
     }
+  } else {
+    const filesCompletedEl = byId("filesCompleted");
+    if (filesCompletedEl) filesCompletedEl.textContent = "0 / 0";
   }
 }
 
@@ -293,16 +316,12 @@ function updateConnectionStatus(isConnected, peerIp = null) {
   }
 }
 
-// Function to update running status to light red
+// Function to update running status
 function updateRunningStatus(isRunning) {
   const badge = byId("transferBadge");
-  if (isRunning) {
-    badge.style.backgroundColor = "#ffcccc"; // Light red color
-    badge.style.color = "#cc0000"; // Darker red text
-  } else {
-    badge.style.backgroundColor = ""; // Reset to default
-    badge.style.color = ""; // Reset to default
-  }
+  if (!badge) return;
+  badge.style.backgroundColor = "";
+  badge.style.color = "";
 }
 
 function updateFileCountBadge() {
@@ -1398,7 +1417,8 @@ function monitorReceivingFiles() {
           updateRunningStatus(false);
           state.currentOperation = null;
           state.transferId = null;
-          byId("cancelTransfer").disabled = true;
+          const cancelBtn = byId("cancelTransfer");
+          if (cancelBtn) cancelBtn.disabled = true;
           
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
@@ -1412,7 +1432,38 @@ function monitorReceivingFiles() {
           playSuccessChime();
           markTransferCompleted(state.lastReceiveTotalBytes || 0, state.lastReceiveFileCount || 1, "Receive Complete — File Ready in Inbox 🎉");
           setStatus("✅ Receive complete - File ready in inbox");
+        } else if (state.currentOperation !== "send") {
+          const badge = byId("transferBadge");
+          if (badge && badge.textContent === "Receiving") {
+            markTransferCompleted(0, 0);
+          }
         }
+        return;
+      }
+
+      // Check if all files in progress list have finished
+      const allDone = progress.every((p) => p.bytes_total > 0 && p.bytes_received >= p.bytes_total);
+      if (allDone && progress.length > 0) {
+        updateRunningStatus(false);
+        state.currentOperation = null;
+        state.transferId = null;
+        const cancelBtn = byId("cancelTransfer");
+        if (cancelBtn) cancelBtn.disabled = true;
+
+        const statusIndicator = document.querySelector(".status-indicator");
+        if (statusIndicator) {
+          statusIndicator.classList.remove("active");
+          statusIndicator.classList.add("idle");
+        }
+
+        await refreshInbox();
+        playSuccessChime();
+        markTransferCompleted(
+          progress.reduce((acc, p) => acc + (p.bytes_total || 0), 0),
+          progress.length,
+          "Receive Complete — File Ready in Inbox 🎉"
+        );
+        setStatus("✅ Receive complete - File ready in inbox");
         return;
       }
 
@@ -1422,9 +1473,13 @@ function monitorReceivingFiles() {
       }
       state.currentOperation = "receive";
       state.receiveTransfers = progress;
-      byId("cancelTransfer").disabled = false;
-      byId("transferBadge").textContent = "Receiving";
-      byId("transferBadge").className = "status-badge status-sending";
+      const cancelBtn = byId("cancelTransfer");
+      if (cancelBtn) cancelBtn.disabled = false;
+      const badge = byId("transferBadge");
+      if (badge) {
+        badge.textContent = "Receiving";
+        badge.className = "status-badge status-sending";
+      }
       updateRunningStatus(true);
       byId("transferDetails").style.display = "block";
       showTransferSpinner();

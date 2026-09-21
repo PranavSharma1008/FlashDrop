@@ -83,7 +83,7 @@ def _recv_chunk_with_retry(conn: socket.socket, max_retries: int = MAX_RETRIES) 
 
 class TransferManager:
     def __init__(self):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.uploaded_files = {}
         self.transfers = {}
         self.incoming_files = {}
@@ -467,7 +467,7 @@ class TransferManager:
                 _send_json_line(conn, {"type": "session_end"})
                 _recv_json_line(conn)
 
-            # Cleanup temp outbox files after transfer completes
+            # Remove transferred files from outbox queue upon successful completion
             self._cleanup_outbox_files(files)
 
             with self._lock:
@@ -489,7 +489,6 @@ class TransferManager:
                     t["status"] = "failed"
                     t["error"] = str(exc)
                 t["ended_at"] = time.time()
-            self._cleanup_outbox_files(files)
 
     def receive_files_from_peer(self, conn: socket.socket, peer_ip: str) -> None:
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
@@ -579,14 +578,19 @@ class TransferManager:
                             f"Size mismatch for {file_name}: expected {expected_size}, got {written_bytes}"
                         )
 
-                    self._register_incoming_file(peer_ip, file_name, temp_path, expected_size)
+                    final_path = TMP_DIR / f"{uuid.uuid4()}_{file_name}"
+                    temp_path.replace(final_path)
+                    self._register_incoming_file(peer_ip, file_name, final_path, expected_size)
                     self._remove_receiving_progress(peer_ip, file_name)
                     _send_json_line(conn, {"ok": True})
 
                 except Exception as e:
                     self._remove_receiving_progress(peer_ip, file_name)
                     if temp_path.exists():
-                        temp_path.unlink()
+                        try:
+                            temp_path.unlink()
+                        except OSError:
+                            pass
                     _send_json_line(conn, {"ok": False, "error": str(e)})
                     raise
 
@@ -635,9 +639,18 @@ class TransferManager:
             del self.uploaded_files[file_id]
             return True
 
-    def remove_inbox_file(self, filename: str) -> bool:
-        safe_name = os.path.basename(filename)
+    def remove_inbox_file(self, identifier: str) -> bool:
+        safe_name = os.path.basename(identifier)
         with self._lock:
+            if identifier in self.incoming_files:
+                file_meta = self.incoming_files.pop(identifier)
+                file_path = Path(file_meta["stored_path"])
+                if file_path.exists() and file_path.is_file():
+                    try:
+                        file_path.unlink()
+                    except OSError:
+                        pass
+                return True
             for file_id, file_meta in list(self.incoming_files.items()):
                 if file_meta["name"] == safe_name:
                     file_path = Path(file_meta["stored_path"])
@@ -649,6 +662,41 @@ class TransferManager:
                     del self.incoming_files[file_id]
                     return True
         return False
+
+    def clear_all_inbox(self) -> int:
+        count = 0
+        with self._lock:
+            for file_id, file_meta in list(self.incoming_files.items()):
+                file_path = Path(file_meta["stored_path"])
+                if file_path.exists() and file_path.is_file():
+                    try:
+                        file_path.unlink()
+                        count += 1
+                    except OSError:
+                        pass
+                del self.incoming_files[file_id]
+        self.purge_temp_storage()
+        return count
+
+    def prune_expired_inbox(self, max_age_seconds: int = 600) -> int:
+        """Automatically remove received files older than max_age_seconds (default: 10 minutes)"""
+        now = time.time()
+        removed = 0
+        with self._lock:
+            for file_id, file_meta in list(self.incoming_files.items()):
+                created = file_meta.get("created_at", now)
+                if now - created > max_age_seconds:
+                    file_path = Path(file_meta["stored_path"])
+                    if file_path.exists() and file_path.is_file():
+                        try:
+                            file_path.unlink()
+                        except OSError:
+                            pass
+                    del self.incoming_files[file_id]
+                    removed += 1
+        if removed:
+            self.purge_temp_storage()
+        return removed
 
     def clear_all_outbox(self) -> int:
         count = 0

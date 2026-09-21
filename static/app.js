@@ -122,8 +122,15 @@ function triggerDownload(url) {
   document.body.removeChild(a);
 }
 
-function saveInboxFileToDownloads(filename) {
+function saveInboxFileToDownloads(filename, fileId) {
   triggerDownload(`/download/${encodeURIComponent(filename)}`);
+  setTimeout(async () => {
+    try {
+      const id = fileId || filename;
+      await fetchJSON(`/api/inbox/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await refreshInbox();
+    } catch (_) {}
+  }, 1500);
 }
 
 function saveOutboxFileToDownloads(fileId) {
@@ -334,13 +341,32 @@ function updateInboxCountBadge(count) {
   if (badge) badge.textContent = count;
 }
 
-async function fetchJSON(url, options) {
-  const response = await fetch(url, options);
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.error || "Request failed");
+async function fetchJSON(url, options = {}, timeoutMs = 15000) {
+  let timerId = null;
+  let customSignal = options.signal;
+  let controller = null;
+
+  if (!customSignal) {
+    controller = new AbortController();
+    customSignal = controller.signal;
+    timerId = setTimeout(() => controller.abort(), timeoutMs);
   }
-  return data;
+
+  try {
+    const response = await fetch(url, { ...options, signal: customSignal });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || "Request failed");
+    }
+    return data;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Request timed out. Please check connection and try again.");
+    }
+    throw err;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
 }
 
 function getFileTypeBadge(filename) {
@@ -507,7 +533,7 @@ function renderInbox(files) {
     link.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      saveInboxFileToDownloads(file.name);
+      saveInboxFileToDownloads(file.name, file.file_id);
     });
     
     // Force correct colors with inline styles
@@ -530,9 +556,20 @@ function renderInbox(files) {
     fileInfo.appendChild(badgeSpan);
     fileInfo.appendChild(link);
 
+    // Individual delete button for this received file
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "remove-btn";
+    removeBtn.title = "Delete this file";
+    removeBtn.textContent = "✕";
+    removeBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await removeInboxFile(file.file_id || file.name);
+    });
+
     // Add click handler to entire list item for selection
     li.addEventListener("click", (e) => {
-      if (e.target.type !== "checkbox" && e.target.tagName !== "A") {
+      if (e.target.type !== "checkbox" && e.target.tagName !== "A" && !e.target.classList.contains("remove-btn")) {
         cb.checked = !cb.checked;
         if (cb.checked) state.selectedInbox.add(file.name);
         else state.selectedInbox.delete(file.name);
@@ -547,6 +584,7 @@ function renderInbox(files) {
     });
 
     li.appendChild(fileInfo);
+    li.appendChild(removeBtn);
     list.appendChild(li);
   });
 
@@ -610,19 +648,16 @@ async function removeOutboxFile(fileId) {
   }
 }
 
-async function removeInboxFile(filename) {
-  if (!confirm("Remove this file from inbox?")) return;
+async function removeInboxFile(identifier) {
   try {
-    await fetchJSON(`/api/inbox/${encodeURIComponent(filename)}`, {
+    await fetchJSON(`/api/inbox/${encodeURIComponent(identifier)}`, {
       method: "DELETE",
     });
-    state.selectedInbox.delete(filename);
+    state.selectedInbox.delete(identifier);
     Toast.success("❌ File Removed");
-    setStatus("File removed from inbox.");
     await refreshInbox();
   } catch (err) {
     Toast.error(`Failed to remove file: ${err.message}`);
-    setStatus(`Failed to remove file: ${err.message}`);
   }
 }
 
@@ -762,28 +797,24 @@ async function cancelCurrentTransfer() {
 }
 
 async function deleteSelectedInbox() {
-  const files = [...state.selectedInbox];
-  if (!files.length) {
+  const items = [...state.selectedInbox];
+  if (!items.length) {
     Toast.error("Select at least one inbox file to delete.");
     return;
   }
   if (!confirm("Delete selected inbox files?")) return;
 
   try {
-    await Promise.all(
-      files.map((filename) =>
-        fetchJSON(`/api/inbox/${encodeURIComponent(filename)}`, {
-          method: "DELETE",
-        }),
-      ),
-    );
+    for (const item of items) {
+      await fetchJSON(`/api/inbox/${encodeURIComponent(item)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
     state.selectedInbox.clear();
     Toast.success("✅ Selected inbox files deleted");
-    setStatus("Selected inbox files deleted.");
     await refreshInbox();
   } catch (err) {
     Toast.error(`Failed to delete selected inbox files: ${err.message}`);
-    setStatus(`Failed to delete selected inbox files: ${err.message}`);
   }
 }
 
@@ -797,21 +828,12 @@ async function deleteAllInbox() {
   if (!confirm("Delete all inbox files?")) return;
 
   try {
-    await Promise.all(
-      files.map((file) =>
-        fetchJSON(`/api/inbox/${encodeURIComponent(file.name)}`, {
-          method: "DELETE",
-        }),
-      ),
-    );
+    await fetchJSON("/api/inbox/all", { method: "DELETE" });
     state.selectedInbox.clear();
-    Toast.success("✅ All inbox files deleted");
-    // Don't set redundant status message
-    // setStatus("All inbox files deleted.");
+    Toast.success("✅ All inbox files cleared");
     await refreshInbox();
   } catch (err) {
     Toast.error(`Failed to delete all inbox files: ${err.message}`);
-    setStatus(`Failed to delete all inbox files: ${err.message}`);
   }
 }
 
@@ -888,6 +910,17 @@ async function downloadSelectedAsZip() {
     URL.revokeObjectURL(url);
 
     Toast.success(`📦 ZIP Archive downloaded! (${selectedCount} files)`);
+
+    if (!isOutbox) {
+      const toDelete = [...state.selectedInbox];
+      setTimeout(async () => {
+        for (const name of toDelete) {
+          await fetchJSON(`/api/inbox/${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => {});
+        }
+        state.selectedInbox.clear();
+        await refreshInbox();
+      }, 1000);
+    }
   } catch (err) {
     Toast.error(`Failed to download ZIP: ${err.message}`);
   }
@@ -925,6 +958,7 @@ async function downloadSelectedIndividually() {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
+    state.selectedInbox.clear();
     Toast.success(`Downloaded ${files.length} inbox file(s)`);
   }
 }
@@ -1160,6 +1194,11 @@ async function connectPeer() {
 }
 
 async function sendFiles() {
+  if (state.currentOperation === "send" || state.currentOperation === "upload") {
+    Toast.info("A transfer is already in progress.");
+    return;
+  }
+
   const selectedItems = state.outbox.filter((item) =>
     state.selected.has(item.file_id),
   );
@@ -1251,6 +1290,7 @@ function setProgressBubblePosition(pct) {
   }
 }
 
+let _isTransferCheckInProgress = false;
 async function monitorTransfer() {
   if (!state.transferId) return;
 
@@ -1272,6 +1312,8 @@ async function monitorTransfer() {
   byId("transferDetails").style.display = "block";
 
   state.monitorInterval = setInterval(async () => {
+    if (_isTransferCheckInProgress) return;
+    _isTransferCheckInProgress = true;
     try {
       const data = await fetchJSON(`/api/transfers/${state.transferId}`);
       const t = data.transfer;
@@ -1341,6 +1383,8 @@ async function monitorTransfer() {
           state.currentOperation = null;
           state.cancelRequested = false;
           updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
           if (t.error && !t.error.includes('received') && !t.error.includes('completed')) {
             Toast.error(`❌ Transfer failed: ${t.error}`);
             setStatus(`Transfer failed: ${t.error}`);
@@ -1351,6 +1395,8 @@ async function monitorTransfer() {
           state.currentOperation = null;
           state.cancelRequested = false;
           updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
             statusIndicator.classList.remove("active");
@@ -1371,6 +1417,8 @@ async function monitorTransfer() {
           state.currentOperation = null;
           state.cancelRequested = false;
           updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
           
           const statusIndicator = document.querySelector(".status-indicator");
           if (statusIndicator) {
@@ -1379,6 +1427,7 @@ async function monitorTransfer() {
           }
 
           await refreshOutbox();
+          await refreshInbox();
           playSuccessChime();
           markTransferCompleted(t.bytes_total || state.transferTotalSize, t.files?.length || 1, `Transfer Completed in ${timeString} 🎉`);
           Toast.success(`Transfer completed in ${timeString}`);
@@ -1394,19 +1443,28 @@ async function monitorTransfer() {
       clearInterval(state.monitorInterval);
       state.monitorInterval = null;
       state.currentOperation = null;
+      state.monitoringTransferId = null;
+      updateRunningStatus(false);
       hideTransferSpinner();
       const cancelBtn = byId("cancelTransfer");
       if (cancelBtn) cancelBtn.disabled = true;
+      const sendBtn = byId("sendFiles");
+      if (sendBtn) setButtonLoading(sendBtn, false);
+    } finally {
+      _isTransferCheckInProgress = false;
     }
   }, 1000);
 }
 
+let _isReceivingCheckInProgress = false;
 function monitorReceivingFiles() {
   if (state.receiveMonitorInterval) return;
 
   state.lastProgressPercent = 0;
 
   state.receiveMonitorInterval = setInterval(async () => {
+    if (_isReceivingCheckInProgress) return;
+    _isReceivingCheckInProgress = true;
     try {
       const response = await fetch("/api/receiving");
       const data = await response.json();
@@ -1426,13 +1484,15 @@ function monitorReceivingFiles() {
             statusIndicator.classList.add("idle");
           }
           
-          // Instant Inbox refresh on 100% completion
           await refreshInbox();
 
           playSuccessChime();
           markTransferCompleted(state.lastReceiveTotalBytes || 0, state.lastReceiveFileCount || 1, "Receive Complete — File Ready in Inbox 🎉");
           setStatus("✅ Receive complete - File ready in inbox");
-        } else if (state.currentOperation !== "send") {
+        } else if (state.currentOperation === "send") {
+          await refreshInbox();
+          await refreshOutbox();
+        } else {
           const badge = byId("transferBadge");
           if (badge && badge.textContent === "Receiving") {
             markTransferCompleted(0, 0);
@@ -1444,26 +1504,34 @@ function monitorReceivingFiles() {
       // Check if all files in progress list have finished
       const allDone = progress.every((p) => p.bytes_total > 0 && p.bytes_received >= p.bytes_total);
       if (allDone && progress.length > 0) {
-        updateRunningStatus(false);
-        state.currentOperation = null;
-        state.transferId = null;
-        const cancelBtn = byId("cancelTransfer");
-        if (cancelBtn) cancelBtn.disabled = true;
-
-        const statusIndicator = document.querySelector(".status-indicator");
-        if (statusIndicator) {
-          statusIndicator.classList.remove("active");
-          statusIndicator.classList.add("idle");
-        }
-
         await refreshInbox();
-        playSuccessChime();
-        markTransferCompleted(
-          progress.reduce((acc, p) => acc + (p.bytes_total || 0), 0),
-          progress.length,
-          "Receive Complete — File Ready in Inbox 🎉"
-        );
-        setStatus("✅ Receive complete - File ready in inbox");
+        await refreshOutbox();
+        if (state.currentOperation === "receive") {
+          updateRunningStatus(false);
+          state.currentOperation = null;
+          state.transferId = null;
+          const cancelBtn = byId("cancelTransfer");
+          if (cancelBtn) cancelBtn.disabled = true;
+
+          const statusIndicator = document.querySelector(".status-indicator");
+          if (statusIndicator) {
+            statusIndicator.classList.remove("active");
+            statusIndicator.classList.add("idle");
+          }
+
+          playSuccessChime();
+          markTransferCompleted(
+            progress.reduce((acc, p) => acc + (p.bytes_total || 0), 0),
+            progress.length,
+            "Receive Complete — File Ready in Inbox 🎉"
+          );
+          setStatus("✅ Receive complete - File ready in inbox");
+        }
+        return;
+      }
+
+      // If active send operation is running on this instance, do not hijack state or HUD
+      if (state.currentOperation === "send") {
         return;
       }
 
@@ -1524,6 +1592,8 @@ function monitorReceivingFiles() {
       }
     } catch (err) {
       // ignore transient receive polling errors
+    } finally {
+      _isReceivingCheckInProgress = false;
     }
   }, 1000);
 }

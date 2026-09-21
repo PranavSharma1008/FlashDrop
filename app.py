@@ -5,6 +5,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,6 +40,22 @@ def cleanup_temp_files():
 
 cleanup_temp_files()
 atexit.register(cleanup_temp_files)
+
+
+def start_timely_cleanup_worker():
+    def _worker():
+        while True:
+            time.sleep(30)
+            try:
+                transfer_manager.prune_expired_inbox(max_age_seconds=600)
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+
+
+start_timely_cleanup_worker()
 
 
 @app.route("/")
@@ -484,8 +501,28 @@ def remove_outbox_file(file_id: str):
     return jsonify({"ok": True})
 
 
+@app.delete("/api/inbox/all")
+def clear_all_inbox():
+    count = transfer_manager.clear_all_inbox()
+    return jsonify({"ok": True, "count": count})
+
+
+@app.post("/api/inbox/cleanup")
+def cleanup_inbox():
+    try:
+        data = request.get_json(silent=True) or {}
+    except Exception:
+        data = {}
+    max_age = int(data.get("max_age_seconds", 600))
+    count = transfer_manager.prune_expired_inbox(max_age_seconds=max_age)
+    return jsonify({"ok": True, "removed": count})
+
+
 @app.delete("/api/inbox/<path:filename>")
 def remove_inbox_file(filename: str):
+    if filename == "all":
+        count = transfer_manager.clear_all_inbox()
+        return jsonify({"ok": True, "count": count})
     success = transfer_manager.remove_inbox_file(filename)
     if not success:
         return jsonify({"ok": False, "error": "File not found."}), 404

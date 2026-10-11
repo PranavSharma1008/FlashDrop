@@ -1996,6 +1996,9 @@ async function bootstrap() {
 
   await refreshOutbox();
   await refreshInbox();
+  // Automatically detect plugged-in USB phone on startup
+  scanUsbDevices(false);
+  refreshTetheringAndDevices(false);
   Toast.info("✨ FlashDrop Ready - Waiting for peer connection");
 
   startInboxAutoRefresh();
@@ -2139,6 +2142,14 @@ function renderUsbDevices(data) {
 
   if (!container || !actionsArea || !selectEl) return;
 
+  // Synchronize Tethering Card counts & platform detection
+  const androidCount = devices.filter((d) => d.platform === "android").length;
+  const iosCount = devices.filter((d) => d.platform === "ios").length;
+  const androidBadge = byId("androidCountBadge");
+  const iosBadge = byId("iosCountBadge");
+  if (androidBadge) androidBadge.textContent = String(androidCount);
+  if (iosBadge) iosBadge.textContent = String(iosCount);
+
   if (devices.length === 0) {
     container.innerHTML = `
       <div id="usbEmptyState" class="usb-empty-state">
@@ -2235,6 +2246,16 @@ function selectUsbDevice(serial, dataContext = null) {
         card.classList.remove("selected");
       }
     });
+  }
+
+  // Synchronize Tethering Card
+  if (dev) {
+    if (dev.platform === "android" && state.tetherPlatform !== "android") {
+      switchTetherPlatform("android");
+    } else if (dev.platform === "ios" && state.tetherPlatform !== "ios") {
+      switchTetherPlatform("ios");
+    }
+    updateTetherDeviceDisplay();
   }
 
   if (!dev) return;
@@ -2867,16 +2888,92 @@ async function pullSelectedAndroidFiles() {
 }
 
 // =============================================================================
-// WIRED USB INTERNET SHARING & TETHERING (PHONE TO MAC)
+// WIRED USB INTERNET SHARING & TETHERING (PHONE TO MAC - ANDROID & IPHONE)
 // =============================================================================
 
 let tetherPollInterval = null;
+if (!state.tetherPlatform) {
+  state.tetherPlatform = "android";
+}
 
-async function checkTetheringStatus(isManual = false) {
-  const statusBadge = byId("tetherStatusBadge");
+function switchTetherPlatform(platform) {
+  state.tetherPlatform = platform;
+  const tabAndroid = byId("tetherTabAndroid");
+  const tabIos = byId("tetherTabIos");
+  const iosGuideBox = byId("tetherIosGuideBox");
+  const requestBanner = byId("tetherRequestBanner");
+  const requestBtn = byId("requestTetherBtn");
+  const openSettingsBtn = byId("openTetherSettingsDirectBtn");
+
+  if (tabAndroid) tabAndroid.classList.toggle("active", platform === "android");
+  if (tabIos) tabIos.classList.toggle("active", platform === "ios");
+
+  if (platform === "android") {
+    if (iosGuideBox) iosGuideBox.classList.add("hidden");
+    if (state.isRequestingTether && requestBanner) {
+      requestBanner.classList.remove("hidden");
+    }
+    if (requestBtn && !state.isTethered) {
+      requestBtn.innerHTML = `<span>⚡ Request Android Internet via USB</span><span class="btn-spinner"></span>`;
+    }
+    if (openSettingsBtn) {
+      openSettingsBtn.textContent = "⚙️ Phone Settings";
+      openSettingsBtn.title = "Open Tethering settings on Android phone";
+    }
+  } else {
+    // iPhone mode
+    if (iosGuideBox) iosGuideBox.classList.remove("hidden");
+    if (requestBanner) requestBanner.classList.add("hidden");
+    if (requestBtn && !state.isTethered) {
+      requestBtn.innerHTML = `<span>⚡ Connect iPhone Internet via USB</span><span class="btn-spinner"></span>`;
+    }
+    if (openSettingsBtn) {
+      openSettingsBtn.textContent = "⚙️ Mac Network Settings";
+      openSettingsBtn.title = "Open macOS Network Settings for iPhone USB interface";
+    }
+  }
+
+  // Update device label
+  updateTetherDeviceDisplay();
+}
+
+function updateTetherDeviceDisplay() {
   const devNameEl = byId("tetherDevName");
   const devSubEl = byId("tetherDevSub");
   const devIconEl = byId("tetherDevIcon");
+
+  const isIosMode = state.tetherPlatform === "ios";
+  const dev = state.selectedUsbDevice;
+
+  if (dev) {
+    const isDevIos = dev.platform === "ios";
+    if (devNameEl) {
+      devNameEl.textContent = `${dev.name || dev.model} (${isDevIos ? 'iPhone' : 'Android'})`;
+    }
+    if (devSubEl) {
+      devSubEl.textContent = `Connected over USB cable · Serial: ${dev.serial || 'USB'}`;
+    }
+    if (devIconEl) {
+      devIconEl.textContent = isDevIos ? '🍏' : '🤖';
+    }
+  } else {
+    if (devNameEl) {
+      devNameEl.textContent = isIosMode ? "Scanning for iPhone..." : "Scanning for Android Phone...";
+    }
+    if (devSubEl) {
+      devSubEl.textContent = isIosMode
+        ? "Plug iPhone via USB cable & tap 'Trust This Computer'"
+        : "Plug Android via USB cable with USB Debugging enabled";
+    }
+    if (devIconEl) {
+      devIconEl.textContent = isIosMode ? "🍏" : "🤖";
+    }
+  }
+}
+
+async function refreshTetheringAndDevices(isManual = false) {
+  const refreshBtn = byId("refreshTetherBtn");
+  const statusBadge = byId("tetherStatusBadge");
   const requestBtn = byId("requestTetherBtn");
   const requestBanner = byId("tetherRequestBanner");
   const activeDashboard = byId("tetherActiveDashboard");
@@ -2884,22 +2981,45 @@ async function checkTetheringStatus(isManual = false) {
   const macIpEl = byId("tetherMacIp");
   const gatewayEl = byId("tetherGateway");
   const latencyBadge = byId("tetherLatencyBadge");
+  const androidBadge = byId("androidCountBadge");
+  const iosBadge = byId("iosCountBadge");
 
-  // Update connected device banner
-  const dev = state.selectedUsbDevice;
-  if (dev) {
-    if (devNameEl) devNameEl.textContent = `${dev.name || dev.model} (${dev.platform === 'android' ? 'Android' : 'iPhone'})`;
-    if (devSubEl) devSubEl.textContent = `Connected over USB cable · Serial: ${dev.serial}`;
-    if (devIconEl) devIconEl.textContent = dev.platform === 'android' ? '🤖' : '🍏';
-  } else {
-    if (devNameEl) devNameEl.textContent = "Scanning for USB Phone...";
-    if (devSubEl) devSubEl.textContent = "Plug in Android or iPhone with USB cable";
-    if (devIconEl) devIconEl.textContent = "📱";
-  }
+  if (refreshBtn) refreshBtn.classList.add("loading");
 
   try {
-    const res = await fetchJSON("/api/usb/tether/status");
+    const res = await fetchJSON("/api/usb/tether/status", {}, 8000);
     if (!res || !res.ok) return;
+
+    // Update detected devices list & counts
+    const androidDevs = res.android_devices || [];
+    const iosDevs = res.ios_devices || [];
+    const allDevs = res.all_devices || [];
+
+    if (androidBadge) androidBadge.textContent = String(androidDevs.length);
+    if (iosBadge) iosBadge.textContent = String(iosDevs.length);
+
+    // Auto-detect platform if only one type is connected
+    if (iosDevs.length > 0 && androidDevs.length === 0 && state.tetherPlatform !== "ios") {
+      state.tetherPlatform = "ios";
+      switchTetherPlatform("ios");
+    } else if (androidDevs.length > 0 && iosDevs.length === 0 && state.tetherPlatform !== "android") {
+      state.tetherPlatform = "android";
+      switchTetherPlatform("android");
+    }
+
+    // Set selected device
+    if (state.tetherPlatform === "ios" && iosDevs.length > 0) {
+      state.selectedUsbDevice = iosDevs[0];
+    } else if (state.tetherPlatform === "android" && androidDevs.length > 0) {
+      state.selectedUsbDevice = androidDevs[0];
+    } else if (res.detected_device) {
+      state.selectedUsbDevice = res.detected_device;
+    }
+
+    updateTetherDeviceDisplay();
+
+    // Check tethering status
+    state.isTethered = Boolean(res.is_tethered);
 
     if (res.is_tethered) {
       if (tetherPollInterval) {
@@ -2943,7 +3063,9 @@ async function checkTetheringStatus(isManual = false) {
           statusBadge.style.background = "#3b82f6";
           statusBadge.style.color = "#fff";
         }
-        if (requestBanner) requestBanner.classList.remove("hidden");
+        if (state.tetherPlatform === "android" && requestBanner) {
+          requestBanner.classList.remove("hidden");
+        }
       } else {
         if (statusBadge) {
           statusBadge.textContent = "Not Tethered";
@@ -2954,28 +3076,46 @@ async function checkTetheringStatus(isManual = false) {
         if (requestBanner) requestBanner.classList.add("hidden");
         if (requestBtn) {
           requestBtn.className = "btn btn-primary btn-tether-main";
-          requestBtn.innerHTML = `<span>⚡ Request Phone Internet via USB</span><span class="btn-spinner"></span>`;
+          const btnLabel = state.tetherPlatform === "ios"
+            ? "⚡ Connect iPhone Internet via USB"
+            : "⚡ Request Android Internet via USB";
+          requestBtn.innerHTML = `<span>${btnLabel}</span><span class="btn-spinner"></span>`;
         }
       }
 
       if (isManual) {
-        Toast.info("USB Tethering is not active yet. Tap 'USB Tethering' on phone screen.");
+        if (allDevs.length > 0) {
+          const devName = state.selectedUsbDevice?.name || state.selectedUsbDevice?.model || "Phone";
+          Toast.info(`📱 Found ${devName}. Please turn ON Tethering on your phone.`);
+        } else {
+          Toast.info("ℹ️ No USB phone detected yet. Plug in USB cable to connect.");
+        }
       }
     }
   } catch (err) {
     console.debug("Tether status check error:", err);
+    if (isManual) {
+      Toast.error("Failed to check USB tethering status.");
+    }
+  } finally {
+    if (refreshBtn) refreshBtn.classList.remove("loading");
   }
 }
 
+async function checkTetheringStatus(isManual = false) {
+  return refreshTetheringAndDevices(isManual);
+}
+
 async function requestPhoneInternet() {
+  const platform = state.tetherPlatform || "android";
   const dev = state.selectedUsbDevice;
-  const platform = dev?.platform || "android";
   const serial = dev?.serial || "";
 
   const btn = byId("requestTetherBtn");
   const requestBanner = byId("tetherRequestBanner");
   const statusBadge = byId("tetherStatusBadge");
   const pollingText = byId("tetherPollingText");
+  const iosGuideBox = byId("tetherIosGuideBox");
 
   if (btn) setButtonLoading(btn, true);
   state.isRequestingTether = true;
@@ -2987,8 +3127,13 @@ async function requestPhoneInternet() {
     statusBadge.style.color = "#fff";
   }
 
-  if (requestBanner) requestBanner.classList.remove("hidden");
-  if (pollingText) pollingText.textContent = "Request sent to phone. Listening for wired connection...";
+  if (platform === "android") {
+    if (requestBanner) requestBanner.classList.remove("hidden");
+    if (pollingText) pollingText.textContent = "Screen woken & Settings opened. Listening for wired connection...";
+  } else {
+    if (iosGuideBox) iosGuideBox.classList.remove("hidden");
+    Toast.info("🍏 On your iPhone: Settings > Personal Hotspot > Turn ON 'Allow Others to Join'.");
+  }
 
   try {
     const res = await fetchJSON("/api/usb/tether/request", {
@@ -2998,7 +3143,11 @@ async function requestPhoneInternet() {
     });
 
     if (res && res.ok) {
-      Toast.info("📲 Request sent to phone! Tap 'USB Tethering' on your phone screen to accept.");
+      if (platform === "android") {
+        Toast.info("📲 Request sent! Screen woken & Settings opened. Tap 'USB Tethering' switch ON.");
+      } else {
+        Toast.info("🍏 iPhone detected! Turn ON 'Allow Others to Join' in iPhone Settings > Personal Hotspot.");
+      }
     } else {
       Toast.error(res?.error || "Could not send tethering request to phone.");
     }
@@ -3017,8 +3166,8 @@ async function requestPhoneInternet() {
       clearInterval(tetherPollInterval);
       tetherPollInterval = null;
       state.isRequestingTether = false;
-      checkTetheringStatus();
-      Toast.info("Tether request timed out. You can tap 'Request Phone Internet' again.");
+      refreshTetheringAndDevices();
+      Toast.info("Tether request timed out. You can tap 'Request Internet' again.");
       return;
     }
 
@@ -3030,7 +3179,7 @@ async function requestPhoneInternet() {
         state.isRequestingTether = false;
         playSuccessChime();
         Toast.success("🎉 Mobile internet connected to Mac over high-speed USB!");
-        await checkTetheringStatus();
+        await refreshTetheringAndDevices();
         // Automatically run live speed test
         runTetherSpeedTest();
       }
@@ -3038,30 +3187,69 @@ async function requestPhoneInternet() {
   }, 1500);
 }
 
+async function openPhoneSettings() {
+  const platform = state.tetherPlatform || "android";
+  const dev = state.selectedUsbDevice;
+
+  try {
+    const res = await fetchJSON("/api/usb/tether/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ serial: dev?.serial || "", platform }),
+    });
+    if (res && res.ok) {
+      if (platform === "android") {
+        Toast.info("📱 Woke screen & opened Tethering Settings on Android.");
+      } else {
+        Toast.info("🍏 Opened macOS Network Settings. On iPhone, open Settings > Personal Hotspot.");
+      }
+    } else {
+      Toast.error(res?.error || "Failed opening settings.");
+    }
+  } catch (e) {
+    Toast.error("Error communicating with system settings.");
+  }
+}
+
 async function runTetherSpeedTest() {
   const btn = byId("runSpeedTestBtn");
-  const speedVal = byId("tetherSpeedVal");
+  const speedBox = byId("tetherSpeedResultBox");
+  const speedVal = byId("speedResultVal");
+  const speedPing = byId("speedResultPing");
+  const speedIface = byId("speedResultInterface");
+  const dashSpeedVal = byId("tetherSpeedVal");
   const latencyBadge = byId("tetherLatencyBadge");
 
   if (btn) setButtonLoading(btn, true);
+  if (speedBox) speedBox.classList.remove("hidden");
   if (speedVal) speedVal.textContent = "Testing...";
+  if (speedPing) speedPing.textContent = "...";
 
   Toast.info("🚀 Measuring live download speed & ping over phone link...");
 
   try {
-    const res = await fetchJSON("/api/usb/tether/speedtest", { method: "POST" }, 10000);
+    const res = await fetchJSON("/api/usb/tether/speedtest", { method: "POST" }, 12000);
     if (res && res.ok) {
-      if (speedVal) speedVal.textContent = `${res.speed_mbps} Mbps`;
+      const mbpsText = `${res.speed_mbps} Mbps`;
+      const pingText = `${res.ping_ms} ms`;
+
+      if (speedVal) speedVal.textContent = mbpsText;
+      if (speedPing) speedPing.textContent = pingText;
+      if (speedIface) speedIface.textContent = state.isTethered ? "Wired USB" : "Live Internet";
+
+      if (dashSpeedVal) dashSpeedVal.textContent = mbpsText;
       if (latencyBadge && res.ping_ms) {
         latencyBadge.textContent = `⚡ Latency: ${res.ping_ms} ms`;
       }
       Toast.success(`⚡ Live Speed: ${res.speed_mbps} Mbps (Ping: ${res.ping_ms} ms)`);
     } else {
       if (speedVal) speedVal.textContent = "-- Mbps";
+      if (speedPing) speedPing.textContent = "-- ms";
       Toast.error("Speed test failed. Check internet connection.");
     }
   } catch (err) {
     if (speedVal) speedVal.textContent = "-- Mbps";
+    if (speedPing) speedPing.textContent = "-- ms";
     Toast.error("Speed test timed out.");
   } finally {
     if (btn) setButtonLoading(btn, false);
@@ -3542,34 +3730,27 @@ window.addEventListener("DOMContentLoaded", () => {
   if (runSpeedTestBtn) runSpeedTestBtn.addEventListener("click", runTetherSpeedTest);
 
   const refreshTetherBtn = byId("refreshTetherBtn");
-  if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => checkTetheringStatus(true));
+  if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => refreshTetheringAndDevices(true));
+
+  const scanUsbQuickBtn = byId("scanUsbQuickBtn");
+  if (scanUsbQuickBtn) scanUsbQuickBtn.addEventListener("click", () => refreshTetheringAndDevices(true));
+
+  const tetherTabAndroid = byId("tetherTabAndroid");
+  if (tetherTabAndroid) tetherTabAndroid.addEventListener("click", () => switchTetherPlatform("android"));
+
+  const tetherTabIos = byId("tetherTabIos");
+  if (tetherTabIos) tetherTabIos.addEventListener("click", () => switchTetherPlatform("ios"));
 
   const openTetherSettingsDirectBtn = byId("openTetherSettingsDirectBtn");
   if (openTetherSettingsDirectBtn) {
-    openTetherSettingsDirectBtn.addEventListener("click", async () => {
-      const dev = state.selectedUsbDevice;
-      if (!dev || dev.platform !== "android") {
-        Toast.error("Please connect an Android phone over USB first.");
-        return;
-      }
-      try {
-        const res = await fetchJSON("/api/usb/android/tethering", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ serial: dev.serial }),
-        });
-        if (res && res.ok) {
-          Toast.info("📱 Opened Tethering settings on phone screen.");
-        }
-      } catch (e) {}
-    });
+    openTetherSettingsDirectBtn.addEventListener("click", openPhoneSettings);
   }
 
   // Initial check of tethering status and periodic status check
-  checkTetheringStatus();
+  refreshTetheringAndDevices();
   setInterval(() => {
-    checkTetheringStatus();
-  }, 10000);
+    refreshTetheringAndDevices();
+  }, 7000);
 
   // Background USB Device Scanner every 6 seconds if in USB mode
   setInterval(() => {

@@ -712,13 +712,16 @@ def usb_android_reverse_tunnel():
 
 
 @app.post("/api/usb/android/tethering")
-def usb_android_open_tethering():
-    """Opens USB Tethering settings on the connected Android device."""
-    data = request.get_json(force=True) or {}
+@app.post("/api/usb/tether/settings")
+def usb_tether_open_settings():
+    """Opens USB Tethering settings on Android or macOS Network Settings for iPhone."""
+    data = request.get_json(silent=True) or {}
     serial = str(data.get("serial", "")).strip()
+    platform = str(data.get("platform", "android")).strip().lower()
 
-    if not serial:
-        return jsonify({"ok": False, "error": "Device serial is required."}), 400
+    if platform == "ios":
+        res = usb_manager.open_macos_network_settings()
+        return jsonify(res)
 
     res = usb_manager.open_android_tethering_settings(serial)
     return jsonify(res)

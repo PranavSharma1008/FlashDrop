@@ -400,73 +400,58 @@ class USBManager:
             ),
         }
 
-    def open_android_tethering_settings(self, serial: str) -> Dict[str, Any]:
-        """Launches Tethering & Portable Hotspot settings directly on the connected Android phone."""
+    def open_android_tethering_settings(self, serial: str = "") -> Dict[str, Any]:
+        """Wakes screen and launches Tethering & Portable Hotspot settings directly on the connected Android phone."""
         adb = self.find_adb_path()
         if not adb:
             return {"ok": False, "error": "ADB is not available on this system."}
+
+        # Auto-detect device if serial is omitted
+        if not serial or serial == "android":
+            devs = self.get_android_devices()
+            if devs:
+                serial = devs[0]["serial"]
+            else:
+                return {"ok": False, "error": "No Android device detected over USB."}
+
         try:
+            # 1. Wake screen if asleep
+            subprocess.run([adb, "-s", serial, "shell", "input", "keyevent", "224"], capture_output=True, timeout=3, check=False)
+            # 2. Dismiss keyguard (swipe / unlock prompt)
+            subprocess.run([adb, "-s", serial, "shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=3, check=False)
+            # 3. Collapse notification shade
+            subprocess.run([adb, "-s", serial, "shell", "cmd", "statusbar", "collapse"], capture_output=True, timeout=3, check=False)
+
+            # 4. Open Tethering Settings
             res = subprocess.run(
-                [adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS"],
+                [adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS", "-f", "0x10000000"],
                 capture_output=True,
                 text=True,
                 timeout=5,
                 check=False,
             )
-            return {
-                "ok": res.returncode == 0,
-                "output": res.stdout.strip(),
-                "message": "Opened Tethering settings on phone. Please turn ON 'USB Tethering' on your phone screen.",
-            }
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+            # Fallback if needed
+            if res.returncode != 0:
+                subprocess.run(
+                    [adb, "-s", serial, "shell", "am", "start", "-n", "com.android.settings/.TetherSettings", "-f", "0x10000000"],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
 
-    def request_usb_tethering(self, serial: str, platform: str = "android") -> Dict[str, Any]:
-        """Sends a formal connection request to the connected mobile phone to initiate wired USB internet sharing."""
-        if platform == "android":
-            adb = self.find_adb_path()
-            if not adb:
-                return {"ok": False, "error": "ADB is not available on this system."}
-
-            errors = []
-            # 1. Post Android system notification so user sees it right on lock screen/tray
+            # 5. Post notification so user can tap it anytime
             try:
                 subprocess.run(
                     [
                         adb, "-s", serial, "shell",
-                        "cmd", "notification", "post", "-S", "bigtext",
+                        "cmd", "notification", "post", "-v", "-S", "bigtext",
                         "-t", "⚡ FlashDrop Wired Internet",
-                        "FlashDrop",
-                        "Tap 'USB Tethering' below to share 5G internet with your Mac at full wired speed!",
+                        "-i", "@android:drawable/stat_sys_upload",
+                        "-c", "activity -a android.settings.TETHER_SETTINGS",
+                        "FlashDropTether",
+                        "Tap here to toggle ON 'USB Tethering' and route phone internet to Mac!",
                     ],
                     capture_output=True,
-                    text=True,
-                    timeout=4,
-                    check=False,
-                )
-            except Exception as e:
-                logger.debug("Notification error: %s", e)
-
-            # 2. Launch Tethering Settings screen on phone
-            try:
-                res = subprocess.run(
-                    [adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS"],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                if res.returncode != 0:
-                    errors.append(res.stderr.strip())
-            except Exception as e:
-                errors.append(str(e))
-
-            # 3. Convenience attempt: switch functions to rndis,adb
-            try:
-                subprocess.run(
-                    [adb, "-s", serial, "shell", "svc", "usb", "setFunctions", "rndis,adb"],
-                    capture_output=True,
-                    text=True,
                     timeout=3,
                     check=False,
                 )
@@ -475,18 +460,158 @@ class USBManager:
 
             return {
                 "ok": True,
+                "serial": serial,
+                "output": res.stdout.strip(),
+                "message": "Opened Tethering settings on phone. Please turn ON 'USB Tethering' on your phone screen.",
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def open_macos_network_settings(self) -> Dict[str, Any]:
+        """Opens macOS Network Settings so user can view iPhone USB or USB Ethernet interfaces."""
+        try:
+            subprocess.run(["open", "x-apple.systempreferences:com.apple.Network-Settings.extension"], check=False)
+            return {"ok": True, "message": "Opened macOS Network Settings."}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def request_usb_tethering(self, serial: str = "", platform: str = "android") -> Dict[str, Any]:
+        """Sends a connection request to initiate wired USB internet sharing on Android or iPhone."""
+        platform = platform.lower().strip()
+        if platform == "android":
+            adb = self.find_adb_path()
+            if not adb:
+                return {"ok": False, "error": "ADB is not available on this system."}
+
+            if not serial or serial == "android":
+                devs = self.get_android_devices()
+                if devs:
+                    serial = devs[0]["serial"]
+                else:
+                    return {"ok": False, "error": "No Android device connected over USB. Please check cable."}
+
+            errors = []
+            # 1. Wake screen if asleep
+            try:
+                subprocess.run([adb, "-s", serial, "shell", "input", "keyevent", "224"], capture_output=True, timeout=3, check=False)
+                subprocess.run([adb, "-s", serial, "shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=3, check=False)
+                subprocess.run([adb, "-s", serial, "shell", "cmd", "statusbar", "collapse"], capture_output=True, timeout=3, check=False)
+            except Exception as e:
+                logger.debug("Wake screen error: %s", e)
+
+            # 2. Launch Tethering Settings screen on phone
+            try:
+                res = subprocess.run(
+                    [adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS", "-f", "0x10000000"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    subprocess.run(
+                        [adb, "-s", serial, "shell", "am", "start", "-n", "com.android.settings/.TetherSettings", "-f", "0x10000000"],
+                        capture_output=True,
+                        timeout=3,
+                        check=False,
+                    )
+            except Exception as e:
+                errors.append(str(e))
+
+            # 3. Post notification on phone with direct action
+            try:
+                subprocess.run(
+                    [
+                        adb, "-s", serial, "shell",
+                        "cmd", "notification", "post", "-v", "-S", "bigtext",
+                        "-t", "⚡ FlashDrop Wired Internet",
+                        "-i", "@android:drawable/stat_sys_upload",
+                        "-c", "activity -a android.settings.TETHER_SETTINGS",
+                        "FlashDropTether",
+                        "Tap here to turn ON 'USB Tethering' and share high-speed 5G internet with your Mac!",
+                    ],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+            except Exception as e:
+                logger.debug("Notification error: %s", e)
+
+            # 4. Enable reverse port forward for convenience
+            try:
+                from p2p.config import APP_PORT
+                subprocess.run([adb, "-s", serial, "reverse", f"tcp:{APP_PORT}", f"tcp:{APP_PORT}"], capture_output=True, timeout=3, check=False)
+            except Exception:
+                pass
+
+            return {
+                "ok": True,
                 "platform": "android",
+                "serial": serial,
                 "status": "pending",
-                "message": "Connection request sent to phone! Tap 'USB Tethering' on your phone screen to accept.",
+                "message": "Connection request sent! Screen woken & Tethering Settings opened on phone. Tap 'USB Tethering' to ON.",
                 "errors": errors if errors else None,
             }
         else:
+            # iPhone / iOS flow
+            ios_devs = self.get_ios_devices()
+            ios_net = self.get_ios_usb_network_interfaces()
+            is_hotspot_active = any(i.get("is_iphone_hotspot") for i in ios_net)
+
             return {
                 "ok": True,
                 "platform": "ios",
-                "status": "pending",
-                "message": "To share iPhone internet over USB: Open iPhone Settings > Personal Hotspot > Turn ON 'Allow Others to Join' and select 'USB Only'.",
+                "status": "ready" if is_hotspot_active else "pending",
+                "is_tethered": is_hotspot_active,
+                "devices": ios_devs,
+                "message": "iPhone Personal Hotspot: On your iPhone, open Settings > Personal Hotspot and turn ON 'Allow Others to Join'. Select 'USB Only'.",
+                "steps": [
+                    "Plug iPhone into Mac with Lightning or USB-C cable",
+                    "Tap 'Trust This Computer' on iPhone if prompted",
+                    "Open iPhone Settings > Personal Hotspot",
+                    "Turn ON 'Allow Others to Join' and select 'USB Only'",
+                ],
             }
+
+    def check_android_usb_tether_active(self, serial: str = "") -> Dict[str, Any]:
+        """Checks whether the connected Android phone has USB tethering active."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"active": False}
+        if not serial:
+            devs = self.get_android_devices()
+            if devs:
+                serial = devs[0]["serial"]
+                dev_name = devs[0].get("name") or devs[0].get("model") or "Android"
+            else:
+                return {"active": False}
+        else:
+            dev_name = "Android"
+
+        try:
+            res = subprocess.run([adb, "-s", serial, "shell", "getprop", "sys.usb.state"], capture_output=True, text=True, timeout=2, check=False)
+            state_str = res.stdout.strip().lower()
+            is_tethering = "rndis" in state_str or "ncm" in state_str
+
+            phone_ip = None
+            try:
+                ip_res = subprocess.run([adb, "-s", serial, "shell", "ip", "-4", "addr", "show", "rndis0"], capture_output=True, text=True, timeout=2, check=False)
+                m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", ip_res.stdout)
+                if m:
+                    phone_ip = m.group(1)
+            except Exception:
+                pass
+
+            return {
+                "active": is_tethering,
+                "usb_state": state_str,
+                "phone_ip": phone_ip,
+                "serial": serial,
+                "device_name": dev_name,
+            }
+        except Exception as e:
+            logger.debug("check_android_usb_tether_active error: %s", e)
+            return {"active": False}
 
     def get_tethering_status(self) -> Dict[str, Any]:
         """Detects whether mobile USB tethered internet is active on macOS and returns interface details."""
@@ -561,24 +686,48 @@ class USBManager:
                             "is_primary_internet": (iname.get("interface") == default_iface),
                         })
 
+            active_info = tethered_candidates[0] if tethered_candidates else None
             is_tethered = len(tethered_candidates) > 0
-            active_info = tethered_candidates[0] if is_tethered else None
 
-            # Ping latency test if tethered
+            # Check if connected Android phone has USB tethering enabled
+            android_tether = self.check_android_usb_tether_active()
+            if android_tether.get("active"):
+                is_tethered = True
+                android_ip = android_tether.get("phone_ip") or ifaces.get("en0", {}).get("ips", ["192.168.43.100"])[0]
+                if not active_info:
+                    active_info = {
+                        "interface": "USB Tethering (Android)",
+                        "name": f"{android_tether.get('device_name', 'Android')} USB Link",
+                        "ip": android_ip,
+                        "all_ips": [android_ip],
+                        "status": "active",
+                        "is_primary_internet": True,
+                        "mode": "android_usb_tether",
+                    }
+                if not any(c.get("interface") == "USB Tethering (Android)" for c in tethered_candidates):
+                    tethered_candidates.append(active_info)
+
+            # Ping latency test
             ping_ms = None
-            if is_tethered and default_gateway:
-                try:
-                    p = subprocess.run(
-                        ["ping", "-c", "1", "-W", "600", default_gateway],
-                        capture_output=True,
-                        text=True,
-                        timeout=2,
-                    )
-                    pm = re.search(r"time=(\d+(\.\d+)?)", p.stdout)
-                    if pm:
-                        ping_ms = float(pm.group(1))
-                except Exception:
-                    pass
+            test_target = default_gateway if default_gateway else "1.1.1.1"
+            try:
+                p = subprocess.run(
+                    ["ping", "-c", "1", "-W", "600", test_target],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                pm = re.search(r"time=(\d+(\.\d+)?)", p.stdout)
+                if pm:
+                    ping_ms = float(pm.group(1))
+            except Exception:
+                pass
+
+            # Also scan connected devices for instant synchronized UI
+            android_devs = self.get_android_devices()
+            ios_devs = self.get_ios_devices()
+            all_devs = android_devs + ios_devs
+            primary_dev = all_devs[0] if all_devs else None
 
             return {
                 "ok": True,
@@ -589,6 +738,10 @@ class USBManager:
                 "default_interface": default_iface,
                 "ping_ms": ping_ms,
                 "wifi_ip": ifaces.get("en0", {}).get("ips", [None])[0],
+                "android_devices": android_devs,
+                "ios_devices": ios_devs,
+                "all_devices": all_devs,
+                "detected_device": primary_dev,
             }
         except Exception as e:
             return {"ok": False, "error": str(e), "is_tethered": False}

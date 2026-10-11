@@ -416,9 +416,28 @@
                 <span style="font-size: 1.3rem;">📶</span>
                 <h3>Wired Phone Internet (USB Tethering)</h3>
               </div>
-              <span class="status-badge status-disconnected" id="tetherStatusBadge">Not Tethered</span>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span class="status-badge status-disconnected" id="tetherStatusBadge">Not Tethered</span>
+                <button id="refreshTetherBtn" class="btn btn-secondary btn-sm tether-refresh-btn" type="button" title="Refresh USB phone detection and tethering state">
+                  <span class="btn-icon">🔄</span>
+                  <span class="btn-text">Refresh Phone</span>
+                  <span class="btn-spinner"></span>
+                </button>
+              </div>
             </div>
             <p class="card-subtitle">Share your phone's unthrottled 5G/4G cellular data with your Mac over USB cable at full wired speed</p>
+
+            <!-- Phone Platform Selector (Android vs iPhone) -->
+            <div class="tether-platform-tabs">
+              <button id="tetherTabAndroid" class="tether-tab active" type="button" title="Switch to Android USB tethering mode">
+                <span>🤖 Android</span>
+                <span id="androidCountBadge" class="tether-tab-badge">0</span>
+              </button>
+              <button id="tetherTabIos" class="tether-tab" type="button" title="Switch to iPhone USB hotspot mode">
+                <span>🍏 iPhone (iOS)</span>
+                <span id="iosCountBadge" class="tether-tab-badge">0</span>
+              </button>
+            </div>
 
             <!-- Device & Network Info Box -->
             <div class="tether-device-box">
@@ -426,22 +445,43 @@
                 <div class="tether-dev-left">
                   <span class="tether-dev-icon" id="tetherDevIcon">📱</span>
                   <div>
-                    <strong id="tetherDevName">Scanning for USB Phone...</strong>
-                    <div class="tether-dev-sub" id="tetherDevSub">Connect phone via USB with USB Debugging enabled</div>
+                    <strong id="tetherDevName">Scanning for Connected Phone...</strong>
+                    <div class="tether-dev-sub" id="tetherDevSub">Plug in Android or iPhone with USB cable</div>
                   </div>
                 </div>
-                <button id="refreshTetherBtn" class="btn btn-secondary btn-xs" type="button" title="Refresh USB status">🔄 Check</button>
+                <button id="scanUsbQuickBtn" class="btn btn-secondary btn-xs" type="button" title="Quick USB Scan">🔍 Scan</button>
               </div>
 
-              <!-- Waiting / Request Active Banner (Appears when user clicks Request) -->
+              <!-- Waiting / Request Active Banner (Android) -->
               <div id="tetherRequestBanner" class="tether-request-banner hidden">
                 <div class="tether-pulse-radar"></div>
                 <div class="tether-banner-content">
-                  <div class="tether-banner-title">📲 Connection Request Sent to Phone!</div>
-                  <div class="tether-banner-desc">Look at your phone screen and tap <strong>"USB Tethering"</strong> to accept and route phone internet to your Mac.</div>
+                  <div class="tether-banner-title">📲 Connection Request Sent to Android!</div>
+                  <div class="tether-banner-desc">We woke up your phone screen and opened Settings. Look at your phone and tap <strong>"USB Tethering"</strong> switch to ON.</div>
                   <div class="tether-countdown-line">
                     <span class="btn-spinner" style="display: inline-block;"></span>
                     <span id="tetherPollingText">Listening for wired connection from phone...</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- iPhone Personal Hotspot Setup Guide (iOS) -->
+              <div id="tetherIosGuideBox" class="tether-ios-guide hidden">
+                <div class="tether-guide-header">
+                  <span>🍏 iPhone USB Hotspot Setup (3 Quick Steps)</span>
+                </div>
+                <div class="tether-step-list">
+                  <div class="tether-step-item">
+                    <span class="tether-step-num">1</span>
+                    <span>Plug iPhone into Mac using a Lightning or USB-C cable. Tap <strong>"Trust This Computer"</strong> on iPhone if prompted.</span>
+                  </div>
+                  <div class="tether-step-item">
+                    <span class="tether-step-num">2</span>
+                    <span>On your iPhone, go to <strong>Settings ➔ Personal Hotspot</strong>.</span>
+                  </div>
+                  <div class="tether-step-item">
+                    <span class="tether-step-num">3</span>
+                    <span>Turn <strong>ON</strong> <strong>"Allow Others to Join"</strong> and select <strong>"USB Only"</strong> (or Wi-Fi & USB).</span>
                   </div>
                 </div>
               </div>
@@ -471,20 +511,36 @@
                   </div>
                 </div>
               </div>
+
+              <!-- Live Speed Test Result Card (Always visible on test) -->
+              <div id="tetherSpeedResultBox" class="tether-speed-box hidden">
+                <div class="tether-speed-info">
+                  <span style="font-size: 1.4rem;">🚀</span>
+                  <div class="tether-speed-stat">
+                    <span class="stat-label">Download Speed</span>
+                    <strong class="stat-val text-green" id="speedResultVal">-- Mbps</strong>
+                  </div>
+                  <div class="tether-speed-stat">
+                    <span class="stat-label">Ping Latency</span>
+                    <strong class="stat-val" id="speedResultPing">-- ms</strong>
+                  </div>
+                </div>
+                <span class="status-badge status-connected" style="font-size: 0.72rem;" id="speedResultInterface">Live Test</span>
+              </div>
             </div>
 
             <!-- Tether Action Buttons -->
             <div class="tether-actions-wrapper">
               <button id="requestTetherBtn" type="button" class="btn btn-primary btn-tether-main">
-                <span class="btn-text">⚡ Request Phone Internet via USB</span>
+                <span class="btn-text">⚡ Request Android Internet via USB</span>
                 <span class="btn-spinner"></span>
               </button>
               <div class="tether-secondary-btns">
-                <button id="runSpeedTestBtn" type="button" class="btn btn-secondary btn-sm" title="Test download speed and latency">
-                  <span class="btn-text">🚀 Test Wired Internet Speed</span>
+                <button id="runSpeedTestBtn" type="button" class="btn btn-secondary btn-sm" title="Test live download speed and latency">
+                  <span class="btn-text">🚀 Test Internet Speed</span>
                   <span class="btn-spinner"></span>
                 </button>
-                <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Re-open Tethering settings on phone">
+                <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Open Tethering settings">
                   ⚙️ Phone Settings
                 </button>
               </div>
@@ -495,6 +551,7 @@
               <span class="tether-chip">🚀 Full 5G/4G Speed (No Wi-Fi cap)</span>
               <span class="tether-chip">🔋 Zero Battery Drain (Mac charges phone)</span>
               <span class="tether-chip">⚡ Ultra-Low Ping (10-20ms)</span>
+              <span class="tether-chip">📱 Works on Android & iPhone</span>
             </div>
           </section>
         </div>

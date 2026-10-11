@@ -1,0 +1,3613 @@
+const state = {
+  peerIp: "",
+  localIp: "",
+  tcpPort: 9009,
+  localAppPort: 5000,
+  localTcpPort: 9009,
+  outbox: [],
+  selected: new Set(),
+  selectedInbox: new Set(),
+  transferId: null,
+  transferStartTime: null,
+  transferTotalSize: 0,
+  currentOperation: null,
+  uploadXhr: null,
+  monitoringTransferId: null,
+  monitorInterval: null,
+  receiveMonitorInterval: null,
+  transferCompleted: false,
+  receiveTransfers: [],
+  lastProgressPercent: 0,
+  cancelRequested: false,
+  currentDownloadFolder: "inbox",
+  connectionMode: "wifi",
+  usbDevices: [],
+  selectedUsbSerial: "",
+  selectedUsbDevice: null,
+  selectedAndroidRemoteFiles: new Set(),
+  currentAndroidRemotePath: "/sdcard/Download",
+  androidRemoteItems: [],
+};
+
+
+const byId = (id) => document.getElementById(id);
+
+class Toast {
+  static create(message, type = "info", duration = 3000) {
+    const container = byId("toastContainer");
+    const toast = document.createElement("div");
+    toast.className = `toast ${type}`;
+
+    const trimmedMessage = message.trim();
+    const leadingIcons = ["✅", "❌", "ℹ️", "⚠️", "📁", "📤", "📥", "📋"];
+    const leadingIcon = leadingIcons.find((icon) =>
+      trimmedMessage.startsWith(icon),
+    );
+
+    const normalizeIcon = (icon) => icon.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const normalizedMessage = leadingIcon
+      ? trimmedMessage.replace(
+          new RegExp("^(" + normalizeIcon(leadingIcon) + ")+\\s*"),
+          leadingIcon + " ",
+        )
+      : trimmedMessage;
+
+    // Deduplicate toasts: ignore duplicate pop-ups within 3 seconds or existing matching DOM toasts
+    const existingToasts = Array.from(container.children);
+    const isDuplicate = existingToasts.some((el) => {
+      const msgEl = el.querySelector(".toast-message");
+      return msgEl && msgEl.textContent.trim() === normalizedMessage.trim();
+    });
+
+    if (isDuplicate || (Toast._lastMsg === normalizedMessage && Date.now() - (Toast._lastTime || 0) < 3000)) {
+      return;
+    }
+    Toast._lastMsg = normalizedMessage;
+    Toast._lastTime = Date.now();
+
+    const showIcon = !leadingIcon;
+    let icon = "";
+    if (showIcon) {
+      icon = "💬";
+      if (type === "success") icon = "✅";
+      else if (type === "error") icon = "❌";
+      else if (type === "info") icon = "ℹ️";
+    }
+
+    toast.innerHTML = `
+      <span class="toast-icon">${icon}</span>
+      <span class="toast-message">${normalizedMessage}</span>
+    `;
+
+    container.appendChild(toast);
+
+    setTimeout(() => {
+      if (toast.parentElement) {
+        toast.classList.add("removing");
+        setTimeout(() => toast.remove(), 400);
+      }
+    }, duration);
+  }
+
+  static success(message, duration) {
+    Toast.create(message, "success", duration);
+  }
+
+  static error(message, duration) {
+    Toast.create(message, "error", duration);
+  }
+
+  static info(message, duration) {
+    Toast.create(message, "info", duration);
+  }
+}
+
+function addButtonClickAnimation(btn) {
+  btn.addEventListener("click", function (e) {
+    const ripple = document.createElement("span");
+    ripple.style.position = "absolute";
+    ripple.style.pointerEvents = "none";
+    this.style.position = "relative";
+    this.style.overflow = "hidden";
+  });
+}
+
+function fmtBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function triggerDownload(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+function saveInboxFileToDownloads(filename, fileId) {
+  triggerDownload(`/download/${encodeURIComponent(filename)}`);
+  setTimeout(async () => {
+    try {
+      const id = fileId || filename;
+      await fetchJSON(`/api/inbox/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await refreshInbox();
+    } catch (_) {}
+  }, 1500);
+}
+
+function saveOutboxFileToDownloads(fileId) {
+  triggerDownload(`/download-outbox/${encodeURIComponent(fileId)}`);
+}
+
+function normalizePercent(value) {
+  const pct = Number(value);
+  if (!Number.isFinite(pct)) return 0;
+  return Math.min(Math.max(pct, 0), 100);
+}
+
+function setStatus(text) {
+  // No-op to avoid duplicate toast notifications
+}
+
+function setButtonLoading(btn, isLoading) {
+  if (isLoading) {
+    btn.classList.add("loading");
+    btn.disabled = true;
+  } else {
+    btn.classList.remove("loading");
+    btn.disabled = false;
+  }
+}
+
+// Remove spinner logic
+function showTransferSpinner() {}
+function hideTransferSpinner() {}
+
+function showTransferProgress() {
+  const progressContainer = document.querySelector(".progress");
+  if (progressContainer) progressContainer.classList.remove("hidden");
+
+  const bar = byId("bar");
+  if (bar) bar.classList.add("bar-active");
+
+  const pctText = byId("progressPercent");
+  if (pctText) pctText.classList.remove("hidden");
+
+  const movableCircle = byId("movableCircle");
+  if (movableCircle) {
+    movableCircle.classList.remove("hidden");
+    movableCircle.style.animationPlayState = "running";
+  }
+}
+
+function hideTransferProgress() {
+  const progressContainer = document.querySelector(".progress");
+  if (progressContainer) progressContainer.classList.add("hidden");
+
+  const pctText = byId("progressPercent");
+  if (pctText) pctText.classList.add("hidden");
+
+  const movableCircle = byId("movableCircle");
+  if (movableCircle) {
+    movableCircle.classList.add("hidden");
+    movableCircle.style.animationPlayState = "paused";
+  }
+}
+
+function updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesCompletedText) {
+  const normPct = Math.min(100, Math.max(0, Math.round(pct)));
+
+  // Update speed gauge
+  if (typeof updateSpeedGauge === "function") {
+    updateSpeedGauge(speedBps);
+  }
+
+  // Update ETA
+  const etaEl = byId("transferEta");
+  if (etaEl) etaEl.textContent = etaText || "ETA: --";
+
+  // Update Stats Cards
+  const currentFileSizeEl = byId("currentFileSize");
+  if (currentFileSizeEl) {
+    currentFileSizeEl.textContent = `${fmtBytes(bytesDone)} / ${fmtBytes(bytesTotal)} (${normPct}%)`;
+  }
+
+  const totalFileSizeEl = byId("totalFileSize");
+  if (totalFileSizeEl) {
+    totalFileSizeEl.textContent = fmtBytes(bytesTotal);
+  }
+
+  const filesCompletedEl = byId("filesCompleted");
+  if (filesCompletedEl && filesCompletedText) {
+    filesCompletedEl.textContent = filesCompletedText;
+  }
+}
+
+function markTransferCompleted(totalBytes, totalFiles, customMsg) {
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Idle";
+    transferBadge.className = "status-badge status-idle";
+    transferBadge.style.backgroundColor = "";
+    transferBadge.style.color = "";
+  }
+
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = true;
+
+  const etaEl = byId("transferEta");
+  if (etaEl) etaEl.textContent = "ETA: --";
+
+  const speedBadge = byId("speedBadge");
+  if (speedBadge) {
+    speedBadge.classList.add("hidden");
+  }
+
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("active");
+    statusIndicator.classList.add("idle");
+  }
+
+  if (typeof hideTransferProgress === "function") {
+    hideTransferProgress();
+  }
+
+  if (totalBytes > 0) {
+    const currentFileSizeEl = byId("currentFileSize");
+    if (currentFileSizeEl) {
+      currentFileSizeEl.textContent = `${fmtBytes(totalBytes)} / ${fmtBytes(totalBytes)} (100%)`;
+    }
+
+    const totalFileSizeEl = byId("totalFileSize");
+    if (totalFileSizeEl) {
+      totalFileSizeEl.textContent = fmtBytes(totalBytes);
+    }
+  } else {
+    const currentFileSizeEl = byId("currentFileSize");
+    if (currentFileSizeEl) currentFileSizeEl.textContent = "0 B / 0 B (0%)";
+    const totalFileSizeEl = byId("totalFileSize");
+    if (totalFileSizeEl) totalFileSizeEl.textContent = "0 B";
+  }
+
+  if (totalFiles > 0) {
+    const filesCompletedEl = byId("filesCompleted");
+    if (filesCompletedEl) {
+      filesCompletedEl.textContent = `${totalFiles} / ${totalFiles}`;
+    }
+  } else {
+    const filesCompletedEl = byId("filesCompleted");
+    if (filesCompletedEl) filesCompletedEl.textContent = "0 / 0";
+  }
+}
+
+function updateMovableCircleColor(progress) {}
+function showMovableCircle() {}
+function hideMovableCircle() {}
+
+function setTransferProgressText(text) {
+  const el = byId("transferProgressText");
+  if (el) {
+    el.textContent = text;
+  }
+}
+
+function setCurrentFileDetails(name, size) {
+  const nameEl = byId("currentFileName");
+  const sizeEl = byId("currentFileSize");
+  if (nameEl) nameEl.textContent = name || "--";
+  if (sizeEl) sizeEl.textContent = size || "--";
+}
+
+function updateConnectionStatus(isConnected, peerIp = null) {
+  const badge = byId("connectionStatus");
+  const connectBtn = byId("connectPeer");
+  if (isConnected) {
+    if (badge) {
+      badge.classList.add("connected");
+      badge.textContent = `✓ Connected to ${peerIp}`;
+    }
+    const statusIndicator = document.querySelector(".status-indicator");
+    if (statusIndicator) {
+      statusIndicator.classList.add("active");
+      statusIndicator.classList.remove("idle");
+    }
+  } else {
+    if (badge) {
+      badge.classList.remove("connected");
+      badge.textContent = "Disconnected";
+    }
+    const statusIndicator = document.querySelector(".status-indicator");
+    if (statusIndicator) {
+      statusIndicator.classList.remove("active");
+      statusIndicator.classList.add("idle");
+    }
+  }
+}
+
+// Function to update running status
+function updateRunningStatus(isRunning) {
+  const badge = byId("transferBadge");
+  if (!badge) return;
+  badge.style.backgroundColor = "";
+  badge.style.color = "";
+}
+
+function updateFileCountBadge() {
+  const badge = byId("fileCountBadge");
+  if (badge) badge.textContent = state.outbox.length;
+}
+
+function updateInboxCountBadge(count) {
+  const badge = byId("inboxCountBadge");
+  if (badge) badge.textContent = count;
+}
+
+async function fetchJSON(url, options = {}, timeoutMs = 15000) {
+  let timerId = null;
+  let customSignal = options.signal;
+  let controller = null;
+
+  if (!customSignal) {
+    controller = new AbortController();
+    customSignal = controller.signal;
+    timerId = setTimeout(() => controller.abort(), timeoutMs);
+  }
+
+  try {
+    const response = await fetch(url, { ...options, signal: customSignal });
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || "Request failed");
+    }
+    return data;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Request timed out. Please check connection and try again.");
+    }
+    throw err;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+}
+
+function getFileTypeBadge(filename) {
+  if (!filename) return { icon: '📁', text: 'FILE', class: 'badge-default' };
+  const ext = filename.split('.').pop().toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico'].includes(ext)) {
+    return { icon: '🖼️', text: 'IMG', class: 'badge-image' };
+  }
+  if (['pdf', 'doc', 'docx', 'txt', 'rtf', 'xlsx', 'pptx', 'csv'].includes(ext)) {
+    return { icon: '📄', text: 'DOC', class: 'badge-doc' };
+  }
+  if (['zip', 'rar', 'tar', 'gz', '7z', 'bz2'].includes(ext)) {
+    return { icon: '📦', text: 'ZIP', class: 'badge-archive' };
+  }
+  if (['mp3', 'wav', 'flac', 'aac', 'mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) {
+    return { icon: '🎬', text: 'MEDIA', class: 'badge-media' };
+  }
+  if (['js', 'html', 'css', 'py', 'json', 'ts', 'c', 'cpp', 'java', 'sh', 'md'].includes(ext)) {
+    return { icon: '💻', text: 'CODE', class: 'badge-code' };
+  }
+  return { icon: '📁', text: 'FILE', class: 'badge-default' };
+}
+
+function playSuccessChime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.1);
+    osc.frequency.exponentialRampToValueAtTime(783.99, ctx.currentTime + 0.2);
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.35);
+  } catch (e) {}
+}
+
+function renderOutbox() {
+  const list = byId("outboxList");
+  list.innerHTML = "";
+  if (state.outbox.length === 0) {
+    list.innerHTML = '<p class="empty-message">No files in outbox</p>';
+  }
+  state.outbox.forEach((file) => {
+    const li = document.createElement("li");
+
+    const fileInfo = document.createElement("div");
+    fileInfo.className = "file-info";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.selected.has(file.file_id);
+    cb.disabled = file.status === "uploading";
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.selected.add(file.file_id);
+      else state.selected.delete(file.file_id);
+    });
+
+    const badgeInfo = getFileTypeBadge(file.name);
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = `file-badge-type ${badgeInfo.class}`;
+    badgeSpan.textContent = `${badgeInfo.icon} ${badgeInfo.text}`;
+
+    const link = document.createElement("a");
+    link.href = "#";
+    link.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveOutboxFileToDownloads(file.file_id);
+    });
+    const isDarkMode = document.body.classList.contains('dark-mode');
+    if (isDarkMode) {
+      link.style.color = '#ffffff';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    } else {
+      link.style.color = '#000000';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    }
+
+    fileInfo.appendChild(cb);
+    fileInfo.appendChild(badgeSpan);
+    fileInfo.appendChild(link);
+
+    if (file.status === "uploading") {
+      const statusPill = document.createElement("span");
+      statusPill.className = "file-status-pill";
+      statusPill.textContent = "Uploading...";
+      fileInfo.appendChild(statusPill);
+    }
+
+    // Add click handler to entire list item for selection
+    li.addEventListener("click", (e) => {
+      if (e.target.type !== "checkbox" && e.target.tagName !== "A") {
+        cb.checked = !cb.checked;
+        if (cb.checked) state.selected.add(file.file_id);
+        else state.selected.delete(file.file_id);
+      }
+    });
+
+    li.appendChild(fileInfo);
+    list.appendChild(li);
+  });
+  updateFileCountBadge();
+  const selectAllBtn = byId("selectAllOutbox");
+  if (selectAllBtn) {
+    selectAllBtn.textContent =
+      state.outbox.length && state.selected.size === state.outbox.length
+        ? "Clear Selection"
+        : "Select All";
+  }
+}
+
+function renderInbox(files) {
+  const list = byId("inboxList");
+  const emptyMsg = byId("emptyInboxMessage");
+  list.innerHTML = "";
+
+  if (files.length === 0) {
+    emptyMsg.style.display = "block";
+  } else {
+    emptyMsg.style.display = "none";
+  }
+
+  files.forEach((file) => {
+    const li = document.createElement("li");
+
+    const fileInfo = document.createElement("div");
+    fileInfo.className = "file-info";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.selectedInbox.has(file.name);
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.selectedInbox.add(file.name);
+      else state.selectedInbox.delete(file.name);
+      const selectAllBtn = byId("selectAllInbox");
+      if (selectAllBtn) {
+        selectAllBtn.textContent =
+          state.selectedInbox.size === state.inboxFiles.length
+            ? "Clear Selection"
+            : "Select All";
+      }
+    });
+
+    const badgeInfo = getFileTypeBadge(file.name);
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = `file-badge-type ${badgeInfo.class}`;
+    badgeSpan.textContent = `${badgeInfo.icon} ${badgeInfo.text}`;
+
+    const link = document.createElement("a");
+    link.href = "#";
+    link.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveInboxFileToDownloads(file.name, file.file_id);
+    });
+    
+    // Force correct colors with inline styles
+    const isDarkMode = document.body.classList.contains('dark-mode');
+    if (isDarkMode) {
+      link.style.color = '#ffffff';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    } else {
+      link.style.color = '#000000';
+      link.style.fontWeight = '500';
+      link.style.textDecoration = 'none';
+      link.addEventListener('mouseenter', () => { link.style.textDecoration = 'underline'; });
+      link.addEventListener('mouseleave', () => { link.style.textDecoration = 'none'; });
+    }
+
+    fileInfo.appendChild(cb);
+    fileInfo.appendChild(badgeSpan);
+    fileInfo.appendChild(link);
+
+    // Individual delete button for this received file
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "remove-btn";
+    removeBtn.title = "Delete this file";
+    removeBtn.textContent = "✕";
+    removeBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await removeInboxFile(file.file_id || file.name);
+    });
+
+    // Add click handler to entire list item for selection
+    li.addEventListener("click", (e) => {
+      if (e.target.type !== "checkbox" && e.target.tagName !== "A" && !e.target.classList.contains("remove-btn")) {
+        cb.checked = !cb.checked;
+        if (cb.checked) state.selectedInbox.add(file.name);
+        else state.selectedInbox.delete(file.name);
+        const selectAllBtn = byId("selectAllInbox");
+        if (selectAllBtn) {
+          selectAllBtn.textContent =
+            state.selectedInbox.size === state.inboxFiles.length
+              ? "Clear Selection"
+              : "Select All";
+        }
+      }
+    });
+
+    li.appendChild(fileInfo);
+    li.appendChild(removeBtn);
+    list.appendChild(li);
+  });
+
+  const selectAllBtn = byId("selectAllInbox");
+  if (selectAllBtn) {
+    selectAllBtn.textContent =
+      files.length > 0 && state.selectedInbox.size === files.length
+        ? "Clear Selection"
+        : "Select All";
+  }
+
+  updateInboxCountBadge(files.length);
+}
+
+async function refreshOutbox() {
+  const data = await fetchJSON("/api/outbox");
+  state.outbox = data.files || [];
+  renderOutbox();
+}
+
+async function refreshInbox() {
+  const data = await fetchJSON("/api/inbox");
+  const files = data.files || [];
+
+  const namesInInbox = new Set(files.map((file) => file.name));
+  state.selectedInbox.forEach((name) => {
+    if (!namesInInbox.has(name)) {
+      state.selectedInbox.delete(name);
+    }
+  });
+
+  state.inboxFiles = files;
+  state.inboxLength = files.length;
+  renderInbox(state.inboxFiles);
+}
+
+function startInboxAutoRefresh() {
+  if (state.inboxRefreshInterval) {
+    clearInterval(state.inboxRefreshInterval);
+  }
+
+  state.inboxRefreshInterval = setInterval(async () => {
+    try {
+      await refreshInbox();
+    } catch (err) {
+      console.warn("Inbox auto-refresh failed:", err);
+    }
+  }, 3000);
+}
+
+async function removeOutboxFile(fileId) {
+  if (!confirm("Remove this file from outbox?")) return;
+  try {
+    await fetchJSON(`/api/outbox/${fileId}`, { method: "DELETE" });
+    Toast.success("❌ File Removed");
+    setStatus("File removed from outbox.");
+    await refreshOutbox();
+  } catch (err) {
+    Toast.error(`Failed to remove file: ${err.message}`);
+    setStatus(`Failed to remove file: ${err.message}`);
+  }
+}
+
+async function removeInboxFile(identifier) {
+  try {
+    await fetchJSON(`/api/inbox/${encodeURIComponent(identifier)}`, {
+      method: "DELETE",
+    });
+    state.selectedInbox.delete(identifier);
+    Toast.success("❌ File Removed");
+    await refreshInbox();
+  } catch (err) {
+    Toast.error(`Failed to remove file: ${err.message}`);
+  }
+}
+
+async function deleteSelectedOutbox() {
+  const fileIds = [...state.selected];
+  if (!fileIds.length) {
+    Toast.error("Select at least one outbox file to delete.");
+    return;
+  }
+  if (!confirm("Delete selected outbox files?")) return;
+
+  try {
+    await Promise.all(
+      fileIds.map((fileId) =>
+        fetchJSON(`/api/outbox/${fileId}`, { method: "DELETE" }),
+      ),
+    );
+    state.selected.clear();
+    Toast.success("✅ Selected outbox files deleted");
+    setStatus("Selected outbox files deleted.");
+    await refreshOutbox();
+  } catch (err) {
+    Toast.error(`Failed to delete selected outbox files: ${err.message}`);
+    setStatus(`Failed to delete selected outbox files: ${err.message}`);
+  }
+}
+
+async function deleteAllOutbox() {
+  if (!state.outbox.length) {
+    Toast.error("No files in outbox to delete.");
+    return;
+  }
+  if (!confirm("Delete all outbox files and free up Mac storage?")) return;
+
+  try {
+    await fetchJSON("/api/outbox/all", { method: "DELETE" });
+    await fetchJSON("/api/purge-storage", { method: "POST" });
+    state.selected.clear();
+    state.outbox = [];
+    renderOutbox();
+    Toast.success("✅ Outbox & Mac Storage Cleared");
+    await refreshOutbox();
+  } catch (err) {
+    Toast.error(`Failed to delete outbox files: ${err.message}`);
+  }
+}
+
+function toggleSelectAllOutbox() {
+  if (state.selected.size < state.outbox.length) {
+    state.outbox.forEach((file) => state.selected.add(file.file_id));
+    const selectAllBtn = byId("selectAllOutbox");
+    if (selectAllBtn) selectAllBtn.textContent = "Clear Selection";
+  } else {
+    state.selected.clear();
+    const selectAllBtn = byId("selectAllOutbox");
+    if (selectAllBtn) selectAllBtn.textContent = "Select All";
+  }
+  renderOutbox();
+}
+
+async function cancelCurrentTransfer() {
+  // Clear all state regardless of operation type
+  const wasReceiving = state.currentOperation === "receive";
+  const wasSending = state.currentOperation === "send";
+  const wasUploading = state.currentOperation === "upload";
+  
+  if (wasUploading && state.uploadXhr) {
+    const confirmation = confirm("Cancel the current upload?");
+    if (!confirmation) return;
+    state.cancelRequested = true;
+    state.uploadXhr.abort();
+    clearUploadingPlaceholders();
+  } else if (state.transferId || wasReceiving) {
+    const confirmation = confirm("Cancel the current transfer?");
+    if (!confirmation) return;
+  }
+
+  // Completely clear all state and stop all processes
+  state.cancelRequested = true;
+  state.currentOperation = null;
+  state.uploadXhr = null;
+  state.transferId = null;
+  state.cancelRequested = false;
+  
+  // Clear all intervals
+  if (state.monitorInterval) {
+    clearInterval(state.monitorInterval);
+    state.monitorInterval = null;
+  }
+  if (state.receiveMonitorInterval) {
+    clearInterval(state.receiveMonitorInterval);
+    state.receiveMonitorInterval = null;
+  }
+  
+  // Hide all UI elements
+  hideTransferSpinner();
+  hideTransferProgress();
+  hideMovableCircle();
+  updateRunningStatus(false);
+  
+  // Reset UI to idle state
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = true;
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Idle";
+    transferBadge.className = "status-badge status-idle";
+  }
+  const transferEta = byId("transferEta");
+  if (transferEta) transferEta.textContent = "ETA: --";
+  const stats = byId("stats");
+  if (stats) stats.innerHTML = `Status: <span class="status-value">idle</span>`;
+  setTransferProgressText("Operation cancelled");
+  
+  // Stop cursor animation
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("active");
+    statusIndicator.classList.add("idle");
+  }
+  
+  // Show single appropriate message
+  if (wasUploading) {
+    Toast.info("⚠️ Upload cancelled");
+  } else if (wasSending) {
+    Toast.info("⚠️ Send cancelled");
+  } else if (wasReceiving) {
+    Toast.info("⚠️ Receive cancelled");
+  } else {
+    Toast.info("⚠️ Operation cancelled");
+  }
+  
+  // Restart receiving monitor to handle new transfers
+  setTimeout(() => {
+    monitorReceivingFiles();
+  }, 1000);
+}
+
+async function deleteSelectedInbox() {
+  const items = [...state.selectedInbox];
+  if (!items.length) {
+    Toast.error("Select at least one inbox file to delete.");
+    return;
+  }
+  if (!confirm("Delete selected inbox files?")) return;
+
+  try {
+    for (const item of items) {
+      await fetchJSON(`/api/inbox/${encodeURIComponent(item)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+    state.selectedInbox.clear();
+    Toast.success("✅ Selected inbox files deleted");
+    await refreshInbox();
+  } catch (err) {
+    Toast.error(`Failed to delete selected inbox files: ${err.message}`);
+  }
+}
+
+async function deleteAllInbox() {
+  const data = await fetchJSON("/api/inbox");
+  const files = data.files || [];
+  if (!files.length) {
+    Toast.error("No files in inbox to delete.");
+    return;
+  }
+  if (!confirm("Delete all inbox files?")) return;
+
+  try {
+    await fetchJSON("/api/inbox/all", { method: "DELETE" });
+    state.selectedInbox.clear();
+    Toast.success("✅ All inbox files cleared");
+    await refreshInbox();
+  } catch (err) {
+    Toast.error(`Failed to delete all inbox files: ${err.message}`);
+  }
+}
+
+function toggleSelectAllInbox() {
+  if (state.selectedInbox.size < state.inboxLength) {
+    state.inboxFiles.forEach((file) => state.selectedInbox.add(file.name));
+    const selectAllBtn = byId("selectAllInbox");
+    if (selectAllBtn) selectAllBtn.textContent = "Clear Selection";
+  } else {
+    state.selectedInbox.clear();
+    const selectAllBtn = byId("selectAllInbox");
+    if (selectAllBtn) selectAllBtn.textContent = "Select All";
+  }
+  renderInbox(state.inboxFiles);
+}
+
+function openShortcutsModal() {
+  const modal = byId("shortcutsModal");
+  if (modal) modal.classList.remove("hidden");
+}
+
+function closeShortcutsModal() {
+  const modal = byId("shortcutsModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function toggleShortcutsModal() {
+  const modal = byId("shortcutsModal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openShortcutsModal();
+  } else {
+    closeShortcutsModal();
+  }
+}
+
+function isInputFocused() {
+  const active = document.activeElement;
+  if (!active) return false;
+  const tag = active.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
+}
+
+function handleGlobalShortcuts(e) {
+  const inputActive = isInputFocused();
+
+  // Escape key always closes open modals or deselects files
+  if (e.key === "Escape") {
+    const shortcutsModal = byId("shortcutsModal");
+    const qrModal = byId("qrModal");
+    const downloadModal = byId("downloadModal");
+    const androidFilesModal = byId("androidFilesModal");
+
+    if (shortcutsModal && !shortcutsModal.classList.contains("hidden")) {
+      closeShortcutsModal();
+      e.preventDefault();
+      return;
+    }
+    if (qrModal && !qrModal.classList.contains("hidden")) {
+      qrModal.classList.add("hidden");
+      e.preventDefault();
+      return;
+    }
+    if (downloadModal && !downloadModal.classList.contains("hidden")) {
+      closeDownloadModal();
+      e.preventDefault();
+      return;
+    }
+    if (androidFilesModal && !androidFilesModal.classList.contains("hidden")) {
+      closeAndroidFilesModal();
+      e.preventDefault();
+      return;
+    }
+    if (inputActive) {
+      document.activeElement.blur();
+      e.preventDefault();
+      return;
+    }
+
+    // Deselect files if no modal is open
+    if (state.selected.size > 0 || state.selectedInbox.size > 0) {
+      state.selected.clear();
+      state.selectedInbox.clear();
+      renderOutbox();
+      renderInbox(state.inboxFiles || []);
+      const selectAllOutboxBtn = byId("selectAllOutbox");
+      if (selectAllOutboxBtn) selectAllOutboxBtn.textContent = "Select All";
+      const selectAllInboxBtn = byId("selectAllInbox");
+      if (selectAllInboxBtn) selectAllInboxBtn.textContent = "Select All";
+      Toast.info("Cleared file selections");
+      e.preventDefault();
+      return;
+    }
+  }
+
+  // Cmd+Enter or Ctrl+Enter triggers send files
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    const sendBtn = byId("sendFiles");
+    if (sendBtn && !sendBtn.disabled) {
+      sendBtn.click();
+    }
+    return;
+  }
+
+  // If typing inside an input/textarea, do NOT intercept regular keys
+  if (inputActive) return;
+
+  // Don't intercept if modifier keys like Alt or Ctrl/Meta are held (except handled above)
+  if (e.altKey || e.metaKey || e.ctrlKey) return;
+
+  const key = e.key;
+
+  // ? or Shift + / -> Toggle shortcuts modal
+  if (key === "?" || (key === "/" && e.shiftKey)) {
+    e.preventDefault();
+    toggleShortcutsModal();
+    return;
+  }
+
+  // 1 -> Switch to Wi-Fi mode
+  if (key === "1") {
+    e.preventDefault();
+    switchConnectionMode("wifi");
+    Toast.info("📶 Mode: Wi-Fi / Hotspot");
+    return;
+  }
+
+  // 2 -> Switch to USB Cable mode
+  if (key === "2") {
+    e.preventDefault();
+    switchConnectionMode("usb");
+    Toast.info("🔌 Mode: USB Cable");
+    return;
+  }
+
+  // Q or q -> Toggle QR code modal
+  if (key === "q" || key === "Q") {
+    e.preventDefault();
+    const qrModal = byId("qrModal");
+    if (qrModal && !qrModal.classList.contains("hidden")) {
+      qrModal.classList.add("hidden");
+    } else {
+      byId("openQrBtn")?.click();
+    }
+    return;
+  }
+
+  // T or t -> Toggle night shift / dark theme
+  if (key === "t" || key === "T") {
+    e.preventDefault();
+    byId("themeToggle")?.click();
+    return;
+  }
+
+  // U or O -> Browse files to send
+  if (key === "u" || key === "U" || key === "o" || key === "O") {
+    e.preventDefault();
+    byId("fileInput")?.click();
+    return;
+  }
+
+  // Enter -> Send selected files
+  if (key === "Enter") {
+    const sendBtn = byId("sendFiles");
+    if (sendBtn && !sendBtn.disabled) {
+      e.preventDefault();
+      sendBtn.click();
+      return;
+    }
+  }
+
+  // A or a -> Select all files (in outbox or Android files modal)
+  if (key === "a" || key === "A") {
+    e.preventDefault();
+    const androidFilesModal = byId("androidFilesModal");
+    if (androidFilesModal && !androidFilesModal.classList.contains("hidden")) {
+      byId("androidSelectAllBtn")?.click();
+    } else {
+      byId("selectAllOutbox")?.click();
+    }
+    return;
+  }
+
+  // R or r -> Refresh all queues & USB devices
+  if (key === "r" || key === "R") {
+    e.preventDefault();
+    refreshOutbox().catch(() => {});
+    refreshInbox().catch(() => {});
+    if (state.connectionMode === "usb") {
+      scanUsbDevices(true);
+    }
+    Toast.info("🔄 Refreshed files & devices");
+    return;
+  }
+
+  // D or d -> Download / save selected files
+  if (key === "d" || key === "D") {
+    e.preventDefault();
+    if (state.selectedInbox.size > 0) {
+      byId("downloadSelectedInbox")?.click();
+    } else if (state.selected.size > 0) {
+      byId("downloadSelectedOutbox")?.click();
+    } else {
+      Toast.info("Select files in Inbox or Outbox to download");
+    }
+    return;
+  }
+
+  // / -> Quick search received files
+  if (key === "/") {
+    e.preventDefault();
+    const searchInput = byId("inboxSearch");
+    if (searchInput) {
+      searchInput.focus();
+      searchInput.select();
+    }
+    return;
+  }
+
+  // P or p -> Push selected files to Android phone
+  if (key === "p" || key === "P") {
+    e.preventDefault();
+    const pushBtn = byId("sendToAndroidUsbBtn");
+    if (pushBtn && !pushBtn.disabled) {
+      pushBtn.click();
+    } else {
+      switchConnectionMode("usb");
+      Toast.info("Switched to USB mode to push files to phone");
+    }
+    return;
+  }
+
+  // B or b -> Browse Android phone storage
+  if (key === "b" || key === "B") {
+    e.preventDefault();
+    const browseBtn = byId("openAndroidFilesBtn");
+    if (browseBtn) {
+      browseBtn.click();
+    } else {
+      switchConnectionMode("usb");
+    }
+    return;
+  }
+
+  // I or i -> Share selected files to iPhone
+  if (key === "i" || key === "I") {
+    e.preventDefault();
+    const iosBtn = byId("sendToIosUsbBtn");
+    if (iosBtn && !iosBtn.disabled) {
+      iosBtn.click();
+    } else {
+      switchConnectionMode("usb");
+      Toast.info("Switched to USB mode for iPhone sharing");
+    }
+    return;
+  }
+
+  // S or s -> Rescan USB devices
+  if (key === "s" || key === "S") {
+    e.preventDefault();
+    if (state.connectionMode === "usb") {
+      scanUsbDevices(true);
+    } else {
+      switchConnectionMode("usb");
+    }
+    return;
+  }
+
+  // Delete or Backspace -> Delete selected files
+  if (key === "Delete" || key === "Backspace") {
+    if (state.selectedInbox.size > 0) {
+      e.preventDefault();
+      byId("deleteSelectedInbox")?.click();
+    } else if (state.selected.size > 0) {
+      e.preventDefault();
+      byId("deleteSelectedOutbox")?.click();
+    }
+    return;
+  }
+}
+
+function openDownloadModal(folder = "inbox") {
+  const selectedCount = folder === "outbox" ? state.selected.size : state.selectedInbox.size;
+  if (!selectedCount) {
+    Toast.error(`Select at least one ${folder} file to download.`);
+    return;
+  }
+  state.currentDownloadFolder = folder;
+
+  const countEl = byId("downloadSelectedCount");
+  if (countEl) countEl.textContent = selectedCount;
+
+  const modal = byId("downloadModal");
+  if (modal) modal.classList.remove("hidden");
+}
+
+function closeDownloadModal() {
+  const modal = byId("downloadModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function downloadSelectedAsZip() {
+  closeDownloadModal();
+  const folder = state.currentDownloadFolder;
+  const isOutbox = folder === "outbox";
+  const selectedCount = isOutbox ? state.selected.size : state.selectedInbox.size;
+
+  if (!selectedCount) {
+    Toast.error("Select at least one file to download.");
+    return;
+  }
+
+  Toast.info(`📦 Compiling ${selectedCount} file(s) into ZIP archive...`);
+
+  try {
+    const payload = isOutbox
+      ? { folder: "outbox", file_ids: [...state.selected] }
+      : { folder: "inbox", filenames: [...state.selectedInbox] };
+
+    const res = await fetch("/api/download-zip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Failed to create ZIP");
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = isOutbox ? "flashdrop_outbox_files.zip" : "flashdrop_inbox_files.zip";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    Toast.success(`📦 ZIP Archive downloaded! (${selectedCount} files)`);
+
+    if (!isOutbox) {
+      const toDelete = [...state.selectedInbox];
+      setTimeout(async () => {
+        for (const name of toDelete) {
+          await fetchJSON(`/api/inbox/${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => {});
+        }
+        state.selectedInbox.clear();
+        await refreshInbox();
+      }, 1000);
+    }
+  } catch (err) {
+    Toast.error(`Failed to download ZIP: ${err.message}`);
+  }
+}
+
+async function downloadSelectedIndividually() {
+  closeDownloadModal();
+  const folder = state.currentDownloadFolder;
+  const isOutbox = folder === "outbox";
+
+  if (isOutbox) {
+    const fileIds = [...state.selected];
+    if (!fileIds.length) {
+      Toast.error("Select at least one file to download.");
+      return;
+    }
+    Toast.info(`📁 Starting downloads for ${fileIds.length} file(s)...`);
+    for (let i = 0; i < fileIds.length; i++) {
+      saveOutboxFileToDownloads(fileIds[i]);
+      if (i < fileIds.length - 1) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    Toast.success(`Downloaded ${fileIds.length} outbox file(s)`);
+  } else {
+    const files = [...state.selectedInbox];
+    if (!files.length) {
+      Toast.error("Select at least one file to download.");
+      return;
+    }
+    Toast.info(`📁 Starting downloads for ${files.length} file(s)...`);
+    for (let i = 0; i < files.length; i++) {
+      saveInboxFileToDownloads(files[i]);
+      if (i < files.length - 1) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    state.selectedInbox.clear();
+    Toast.success(`Downloaded ${files.length} inbox file(s)`);
+  }
+}
+
+async function uploadSelected(files) {
+  if (!files.length) return;
+
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("idle");
+    statusIndicator.classList.add("active");
+  }
+
+  const fileArray = Array.from(files);
+  const totalFiles = fileArray.length;
+  state.currentOperation = "upload";
+  state.uploadXhr = null;
+  state.lastProgressPercent = 0;
+  state.transferTotalSize = fileArray.reduce((sum, f) => sum + f.size, 0);
+  state.transferStartTime = Date.now();
+  state.transferDetailsVisible = true;
+
+  const transferDetails = byId("transferDetails");
+  if (transferDetails) transferDetails.style.display = "block";
+  const totalFileSize = byId("totalFileSize");
+  if (totalFileSize) totalFileSize.textContent = fmtBytes(state.transferTotalSize);
+  const filesCompleted = byId("filesCompleted");
+  if (filesCompleted) filesCompleted.textContent = `0 / ${totalFiles}`;
+  setCurrentFileDetails(`0 / ${totalFiles} files`, fmtBytes(state.transferTotalSize));
+
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Uploading";
+    transferBadge.className = "status-badge status-sending";
+  }
+  updateRunningStatus(true);
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = false;
+  showTransferProgress();
+
+  Toast.info(`📁 Uploading ${totalFiles} file(s) to outbox...`);
+
+  // Batch upload configuration (up to 20 files per FormData request)
+  const BATCH_SIZE = 20;
+  const batches = [];
+  for (let i = 0; i < totalFiles; i += BATCH_SIZE) {
+    batches.push(fileArray.slice(i, i + BATCH_SIZE));
+  }
+
+  let completedCount = 0;
+  const overallUploadedBytes = { value: 0 };
+
+  for (let bIndex = 0; bIndex < batches.length; bIndex++) {
+    const currentBatch = batches[bIndex];
+    try {
+      const batchFiles = await uploadBatchFiles(
+        currentBatch,
+        bIndex + 1,
+        batches.length,
+        completedCount,
+        totalFiles,
+        state.transferTotalSize,
+        overallUploadedBytes
+      );
+      completedCount += currentBatch.length;
+      if (filesCompleted) filesCompleted.textContent = `${completedCount} / ${totalFiles}`;
+
+      // IMMEDIATELY push uploaded files into outbox state and render DOM instantly!
+      if (batchFiles && Array.isArray(batchFiles) && batchFiles.length > 0) {
+        batchFiles.forEach((file) => {
+          const fid = file.file_id || file.id;
+          if (fid && !state.outbox.some((item) => (item.file_id || item.id) === fid)) {
+            state.outbox.push(file);
+          }
+        });
+        renderOutbox();
+      }
+    } catch (err) {
+      state.currentOperation = null;
+      state.uploadXhr = null;
+      updateRunningStatus(false);
+      Toast.error(`Upload failed: ${err.message}`);
+
+      renderOutbox();
+      refreshOutbox().catch(() => {});
+      if (cancelBtn) cancelBtn.disabled = true;
+      const fileInput = byId("fileInput");
+      if (fileInput) fileInput.value = "";
+      return;
+    }
+  }
+
+  state.currentOperation = null;
+  state.uploadXhr = null;
+  updateRunningStatus(false);
+
+  // Instant render + background refresh
+  renderOutbox();
+  refreshOutbox().catch(() => {});
+  playSuccessChime();
+
+  if (totalFiles > 0) {
+    markTransferCompleted(state.transferTotalSize, totalFiles, `Upload Complete — ${totalFiles} file(s) added to outbox (${fmtBytes(state.transferTotalSize)})`);
+    if (cancelBtn) cancelBtn.disabled = true;
+    const fileInput = byId("fileInput");
+    if (fileInput) fileInput.value = "";
+  }
+}
+
+async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallCompletedCount, totalFiles, overallTotalBytes, overallUploadedBytesRef) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    fileBatch.forEach((f) => form.append("files", f));
+
+    let batchUploadedSize = 0;
+    const batchTotalSize = fileBatch.reduce((sum, f) => sum + f.size, 0);
+
+    const xhr = new XMLHttpRequest();
+    state.uploadXhr = xhr;
+
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        batchUploadedSize = event.loaded;
+        const currentOverallBytes = Math.min(overallTotalBytes, overallUploadedBytesRef.value + batchUploadedSize);
+        const elapsed = Math.max((Date.now() - state.transferStartTime) / 1000, 0.001);
+        const speed = currentOverallBytes / elapsed;
+        const remainingBytes = Math.max(overallTotalBytes - currentOverallBytes, 0);
+        const etaSeconds = speed > 0 ? Math.ceil(remainingBytes / speed) : null;
+
+        let etaText = "ETA: --";
+        if (etaSeconds !== null && Number.isFinite(etaSeconds)) {
+          const m = Math.floor(etaSeconds / 60);
+          const s = etaSeconds % 60;
+          etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+        }
+
+        const pct = Math.min(100, (currentOverallBytes / Math.max(overallTotalBytes, 1)) * 100);
+        const currentDoneCount = overallCompletedCount + Math.min(fileBatch.length, Math.ceil((event.loaded / Math.max(event.total, 1)) * fileBatch.length));
+        const filesText = `${currentDoneCount} / ${totalFiles}`;
+        
+        updateProgressDisplay(pct, speed, currentOverallBytes, overallTotalBytes, etaText, filesText);
+        setTransferProgressText(`Uploading ${currentDoneCount}/${totalFiles} file(s)`);
+      }
+    });
+
+    xhr.addEventListener("load", () => {
+      state.uploadXhr = null;
+      if (xhr.status === 200) {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (data.ok) {
+            overallUploadedBytesRef.value += batchTotalSize;
+            resolve(data.files || []);
+          } else {
+            reject(new Error(data.error || "Upload batch failed"));
+          }
+        } catch (err) {
+          reject(err);
+        }
+      } else {
+        reject(new Error(`Upload failed: HTTP ${xhr.status}`));
+      }
+    });
+
+    xhr.addEventListener("error", () => {
+      state.uploadXhr = null;
+      reject(new Error("Network error during batch upload"));
+    });
+
+    xhr.addEventListener("abort", () => {
+      state.uploadXhr = null;
+      reject(new Error("Upload cancelled"));
+    });
+
+    xhr.open("POST", "/api/upload", true);
+    xhr.send(form);
+  });
+}
+
+function clearUploadingPlaceholders() {
+  state.outbox = state.outbox.filter((item) => item.status !== "uploading");
+  renderOutbox();
+}
+
+async function connectPeer() {
+  const peerIpInput = byId("peerIp").value.trim();
+
+  if (!peerIpInput) {
+    Toast.error("Please enter receiver IP");
+    return;
+  }
+
+  // Clean IP address and extract optional port if user pasted e.g. 192.168.1.8:5000 or http://192.168.1.8:5000
+  let cleanIp = peerIpInput.replace(/^https?:\/\//i, "").split("/")[0];
+  let customPort = null;
+  if (cleanIp.includes(":")) {
+    const parts = cleanIp.split(":");
+    cleanIp = parts[0];
+    customPort = parseInt(parts[1], 10);
+  }
+
+  const connectBtn = byId("connectPeer");
+  setButtonLoading(connectBtn, true);
+
+  try {
+    const payload = { ip: cleanIp, peer_ip: cleanIp };
+    if (customPort && !isNaN(customPort)) {
+      payload.app_port = customPort;
+    }
+
+    const res = await fetchJSON("/api/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      state.peerIp = res.peer_ip || cleanIp;
+      state.peerAppPort = res.peer ? res.peer.app_port : (customPort || 5000);
+      state.peerTcpPort = res.peer ? res.peer.tcp_port : 9009;
+      updateConnectionStatus(true, state.peerIp);
+      Toast.success(`Connected to peer ${state.peerIp}`);
+    } else {
+      updateConnectionStatus(false);
+      Toast.error(`Connection failed: ${res.error || "Peer unreachable"}`);
+    }
+  } catch (err) {
+    updateConnectionStatus(false);
+    Toast.error(`Connection failed: ${err.message}`);
+  } finally {
+    setButtonLoading(connectBtn, false);
+  }
+}
+
+async function sendFiles() {
+  if (state.currentOperation === "send" || state.currentOperation === "upload") {
+    Toast.info("A transfer is already in progress.");
+    return;
+  }
+
+  const selectedItems = state.outbox.filter((item) =>
+    state.selected.has(item.file_id),
+  );
+
+  // If in USB mode, route directly to the connected USB device handler
+  if (state.connectionMode === "usb") {
+    if (!state.selectedUsbDevice) {
+      Toast.error("No USB device selected. Please select a connected mobile device.");
+      return;
+    }
+    if (selectedItems.length === 0) {
+      Toast.error("Select at least one file from Outbox to send.");
+      return;
+    }
+    if (state.selectedUsbDevice.platform === "android") {
+      return await sendSelectedToAndroid();
+    } else {
+      return await sendSelectedToIos();
+    }
+  }
+
+  if (!state.peerIp) {
+    Toast.error("Connect to a peer first.");
+    return;
+  }
+
+  if (selectedItems.length === 0) {
+    Toast.error("Select at least one file from Outbox to send.");
+    return;
+  }
+
+
+  state.currentOperation = "send";
+  state.transferStartTime = Date.now();
+  state.cancelRequested = false;
+  state.transferTotalSize = selectedItems.reduce(
+    (sum, item) => sum + (item.size || 0),
+    0,
+  );
+
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("idle");
+    statusIndicator.classList.add("active");
+  }
+
+  const sendBtn = byId("sendFiles");
+  setButtonLoading(sendBtn, true);
+  updateRunningStatus(true);
+
+  try {
+    const res = await fetchJSON("/api/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        peer_ip: state.peerIp,
+        tcp_port: state.peerTcpPort || 9009,
+        file_ids: selectedItems.map((item) => item.file_id),
+        files: selectedItems.map((item) => ({
+          file_id: item.file_id,
+          filename: item.name,
+          name: item.name,
+          path: item.stored_path,
+          size: item.size,
+        })),
+      }),
+    });
+
+    if (!res.ok) {
+      updateRunningStatus(false);
+      Toast.error(`Send failed: ${res.error}`);
+      setStatus(`Send failed: ${res.error}`);
+      return;
+    }
+
+    state.transferId = res.transfer_id;
+    state.monitoringTransferId = null;
+
+    Toast.info("📤 Transfer started");
+    state.selected.clear();
+    renderOutbox();
+    monitorTransfer();
+  } catch (err) {
+    Toast.error(`Send failed: ${err.message}`);
+    updateRunningStatus(false);
+  } finally {
+    setButtonLoading(sendBtn, false);
+  }
+}
+
+function setProgressBubblePosition(pct) {
+  const progressText = byId("progressPercent");
+  if (!progressText) return;
+
+  const normalized = normalizePercent(pct);
+  progressText.style.left = `${normalized}%`;
+
+  if (normalized <= 4) {
+    progressText.style.transform = "translateX(0) translateY(-50%)";
+    progressText.classList.remove("end");
+  } else if (normalized >= 96) {
+    progressText.style.transform = "translateX(-100%) translateY(-50%)";
+    progressText.classList.add("end");
+  } else {
+    progressText.style.transform = "translateX(-50%) translateY(-50%)";
+    progressText.classList.remove("end");
+  }
+}
+
+let _isTransferCheckInProgress = false;
+async function monitorTransfer() {
+  if (!state.transferId) return;
+
+  if (
+    state.monitoringTransferId === state.transferId &&
+    state.monitorInterval
+  ) {
+    return;
+  }
+
+  if (state.monitorInterval) {
+    clearInterval(state.monitorInterval);
+  }
+
+  state.monitoringTransferId = state.transferId;
+  state.transferCompleted = false;
+  state.lastProgressPercent = 0;
+
+  byId("transferDetails").style.display = "block";
+
+  state.monitorInterval = setInterval(async () => {
+    if (_isTransferCheckInProgress) return;
+    _isTransferCheckInProgress = true;
+    try {
+      const data = await fetchJSON(`/api/transfers/${state.transferId}`);
+      const t = data.transfer;
+      let pct = 0;
+      if (t.bytes_total > 0 && Number.isFinite(t.bytes_sent)) {
+        if (t.status === "completed") {
+          pct = 100;
+        } else if (t.bytes_sent >= t.bytes_total) {
+          pct = 99;
+        } else {
+          pct = Math.min(98, Math.floor((t.bytes_sent / t.bytes_total) * 98));
+        }
+      }
+
+      pct = Math.max(pct, state.lastProgressPercent);
+      state.lastProgressPercent = pct;
+
+      const elapsed = state.transferStartTime
+        ? Math.max((Date.now() - state.transferStartTime) / 1000, 0.001)
+        : 0.001;
+      const speedBps = t.speed_mbps ? t.speed_mbps * 1024 * 1024 : (t.bytes_sent / elapsed);
+      const remainingBytes = Math.max(t.bytes_total - t.bytes_sent, 0);
+      const etaSeconds = t.eta_seconds !== null && t.eta_seconds !== undefined ? t.eta_seconds : (speedBps > 0 ? Math.ceil(remainingBytes / speedBps) : null);
+
+      let etaText = "ETA: --";
+      if (etaSeconds !== null && Number.isFinite(etaSeconds) && etaSeconds >= 0) {
+        const m = Math.floor(etaSeconds / 60);
+        const s = Math.ceil(etaSeconds % 60);
+        etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+      }
+
+      const filesText = `${t.current_file_index || 1} / ${t.files?.length || 1}`;
+      updateProgressDisplay(pct, speedBps, t.bytes_sent, t.bytes_total, etaText, filesText);
+
+      const currentStatus =
+        t.status === "running" &&
+        t.bytes_total > 0 &&
+        t.bytes_sent >= t.bytes_total
+          ? "Finalizing"
+          : t.status;
+      const fileName = t.current_file_name || (t.files && t.files.length === 1 ? t.files[0].name : `${t.files?.length || 0} file(s)`);
+      setTransferProgressText(`Sending ${fileName}`);
+
+      byId("transferBadge").textContent = currentStatus.replace(
+        /(^\w|\s\w)/g,
+        (c) => c.toUpperCase(),
+      );
+      byId("transferBadge").className = `status-badge status-${t.status}`;
+      byId("cancelTransfer").disabled = t.status !== "running";
+
+      if (
+        t.status === "completed" ||
+        t.status === "failed" ||
+        t.status === "cancelled"
+      ) {
+        if (state.transferCompleted) {
+          return;
+        }
+        state.transferCompleted = true;
+
+        clearInterval(state.monitorInterval);
+        state.monitorInterval = null;
+        byId("cancelTransfer").disabled = true;
+
+        if (t.status === "failed") {
+          hideTransferSpinner();
+          state.currentOperation = null;
+          state.cancelRequested = false;
+          updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
+          if (t.error && !t.error.includes('received') && !t.error.includes('completed')) {
+            Toast.error(`❌ Transfer failed: ${t.error}`);
+            setStatus(`Transfer failed: ${t.error}`);
+          }
+          byId("transferEta").textContent = "ETA: --";
+        } else if (t.status === "cancelled") {
+          hideTransferSpinner();
+          state.currentOperation = null;
+          state.cancelRequested = false;
+          updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
+          const statusIndicator = document.querySelector(".status-indicator");
+          if (statusIndicator) {
+            statusIndicator.classList.remove("active");
+            statusIndicator.classList.add("idle");
+          }
+          Toast.info(`⚠️ Transfer cancelled`);
+          setStatus(`Transfer cancelled by user.`);
+          byId("transferEta").textContent = "ETA: --";
+        } else {
+          const timeTaken = state.transferStartTime
+            ? Math.round((Date.now() - state.transferStartTime) / 1000)
+            : 0;
+          const minutes = Math.floor(timeTaken / 60);
+          const seconds = timeTaken % 60;
+          const timeString =
+            minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+
+          state.currentOperation = null;
+          state.cancelRequested = false;
+          updateRunningStatus(false);
+          const sendBtn = byId("sendFiles");
+          if (sendBtn) setButtonLoading(sendBtn, false);
+          
+          const statusIndicator = document.querySelector(".status-indicator");
+          if (statusIndicator) {
+            statusIndicator.classList.remove("active");
+            statusIndicator.classList.add("idle");
+          }
+
+          await refreshOutbox();
+          await refreshInbox();
+          playSuccessChime();
+          markTransferCompleted(t.bytes_total || state.transferTotalSize, t.files?.length || 1, `Transfer Completed in ${timeString} 🎉`);
+          Toast.success(`Transfer completed in ${timeString}`);
+          setStatus(
+            `Transfer completed in ${timeString}. Total: ${fmtBytes(state.transferTotalSize)}`,
+          );
+        }
+
+        const finalPct = t.status === "completed" ? 100 : Number(pct);
+        updateProgressDisplay(finalPct, speedBps, t.bytes_sent, t.bytes_total, "ETA: Done", filesText);
+      }
+    } catch (err) {
+      clearInterval(state.monitorInterval);
+      state.monitorInterval = null;
+      state.currentOperation = null;
+      state.monitoringTransferId = null;
+      updateRunningStatus(false);
+      hideTransferSpinner();
+      const cancelBtn = byId("cancelTransfer");
+      if (cancelBtn) cancelBtn.disabled = true;
+      const sendBtn = byId("sendFiles");
+      if (sendBtn) setButtonLoading(sendBtn, false);
+    } finally {
+      _isTransferCheckInProgress = false;
+    }
+  }, 1000);
+}
+
+let _isReceivingCheckInProgress = false;
+function monitorReceivingFiles() {
+  if (state.receiveMonitorInterval) return;
+
+  state.lastProgressPercent = 0;
+
+  state.receiveMonitorInterval = setInterval(async () => {
+    if (_isReceivingCheckInProgress) return;
+    _isReceivingCheckInProgress = true;
+    try {
+      const response = await fetch("/api/receiving");
+      const data = await response.json();
+      const progress = data.progress || [];
+
+      if (progress.length === 0) {
+        if (state.currentOperation === "receive") {
+          updateRunningStatus(false);
+          state.currentOperation = null;
+          state.transferId = null;
+          const cancelBtn = byId("cancelTransfer");
+          if (cancelBtn) cancelBtn.disabled = true;
+          
+          const statusIndicator = document.querySelector(".status-indicator");
+          if (statusIndicator) {
+            statusIndicator.classList.remove("active");
+            statusIndicator.classList.add("idle");
+          }
+          
+          await refreshInbox();
+
+          playSuccessChime();
+          markTransferCompleted(state.lastReceiveTotalBytes || 0, state.lastReceiveFileCount || 1, "Receive Complete — File Ready in Inbox 🎉");
+          setStatus("✅ Receive complete - File ready in inbox");
+        } else if (state.currentOperation === "send") {
+          await refreshInbox();
+          await refreshOutbox();
+        } else {
+          const badge = byId("transferBadge");
+          if (badge && badge.textContent === "Receiving") {
+            markTransferCompleted(0, 0);
+          }
+        }
+        return;
+      }
+
+      // Check if all files in progress list have finished
+      const allDone = progress.every((p) => p.bytes_total > 0 && p.bytes_received >= p.bytes_total);
+      if (allDone && progress.length > 0) {
+        await refreshInbox();
+        await refreshOutbox();
+        if (state.currentOperation === "receive") {
+          updateRunningStatus(false);
+          state.currentOperation = null;
+          state.transferId = null;
+          const cancelBtn = byId("cancelTransfer");
+          if (cancelBtn) cancelBtn.disabled = true;
+
+          const statusIndicator = document.querySelector(".status-indicator");
+          if (statusIndicator) {
+            statusIndicator.classList.remove("active");
+            statusIndicator.classList.add("idle");
+          }
+
+          playSuccessChime();
+          markTransferCompleted(
+            progress.reduce((acc, p) => acc + (p.bytes_total || 0), 0),
+            progress.length,
+            "Receive Complete — File Ready in Inbox 🎉"
+          );
+          setStatus("✅ Receive complete - File ready in inbox");
+        }
+        return;
+      }
+
+      // If active send operation is running on this instance, do not hijack state or HUD
+      if (state.currentOperation === "send") {
+        return;
+      }
+
+      if (state.currentOperation !== "receive") {
+        state.transferStartTime = Date.now();
+        setStatus(`📥 Receiving ${progress[0].file_name}`);
+      }
+      state.currentOperation = "receive";
+      state.receiveTransfers = progress;
+      const cancelBtn = byId("cancelTransfer");
+      if (cancelBtn) cancelBtn.disabled = false;
+      const badge = byId("transferBadge");
+      if (badge) {
+        badge.textContent = "Receiving";
+        badge.className = "status-badge status-sending";
+      }
+      updateRunningStatus(true);
+      byId("transferDetails").style.display = "block";
+      showTransferSpinner();
+      showTransferProgress();
+
+      const file = progress[0];
+      state.transferId = file.transfer_id;
+      state.lastReceiveTotalBytes = file.bytes_total || 0;
+      state.lastReceiveFileCount = progress.length || 1;
+
+      const bytesRecv = file.bytes_received || 0;
+      const bytesTot = file.bytes_total || 0;
+      
+      let pct = 0;
+      if (bytesTot > 0) {
+        if (bytesRecv >= bytesTot) {
+          pct = 99; // Finalizing on disk
+        } else {
+          pct = Math.min(98, Math.floor((bytesRecv / bytesTot) * 98));
+        }
+      }
+      pct = Math.max(pct, state.lastProgressPercent);
+      state.lastProgressPercent = pct;
+
+      const speedMb = file.speed_mbps || 0;
+      const speedBps = speedMb * 1024 * 1024;
+      const etaSeconds = file.eta_seconds;
+
+      let etaText = "ETA: --";
+      if (etaSeconds !== null && etaSeconds !== undefined && Number.isFinite(etaSeconds) && etaSeconds >= 0) {
+        const m = Math.floor(etaSeconds / 60);
+        const s = Math.ceil(etaSeconds % 60);
+        etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+      }
+
+      const filesText = `1 / ${progress.length || 1}`;
+      updateProgressDisplay(pct, speedBps, bytesRecv, bytesTot, etaText, filesText);
+      setTransferProgressText(`Receiving ${file.file_name}`);
+
+      if (bytesRecv >= bytesTot) {
+        refreshInbox().catch(() => {});
+      }
+    } catch (err) {
+      // ignore transient receive polling errors
+    } finally {
+      _isReceivingCheckInProgress = false;
+    }
+  }, 1000);
+}
+
+function configureDropzone() {
+  console.log("Configuring dropzone...");
+  const zone = byId("dropzone");
+  const fileInput = byId("fileInput");
+  
+  console.log("Dropzone element:", zone);
+  console.log("File input element:", fileInput);
+
+  if (!zone || !fileInput) {
+    console.error("Dropzone or file input elements not found!");
+    return;
+  }
+
+  zone.addEventListener("click", (e) => {
+    console.log("Dropzone clicked");
+    e.preventDefault();
+    e.stopPropagation();
+    fileInput.click();
+  });
+
+  zone.addEventListener("touchend", (e) => {
+    console.log("Dropzone touchend");
+    e.preventDefault();
+    e.stopPropagation();
+    fileInput.click();
+  });
+
+  zone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    zone.classList.add("dragover");
+  });
+
+  zone.addEventListener("dragenter", (event) => {
+    event.preventDefault();
+    zone.classList.add("dragover");
+  });
+
+  zone.addEventListener("dragleave", () => {
+    zone.classList.remove("dragover");
+  });
+
+  zone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    zone.classList.remove("dragover");
+    if (event.dataTransfer && event.dataTransfer.files) {
+      uploadSelected(event.dataTransfer.files);
+    }
+  });
+
+  fileInput.addEventListener("change", (event) => {
+    if (event.target.files && event.target.files.length > 0) {
+      uploadSelected(event.target.files);
+    }
+  });
+}
+
+function configureCopyButton() {
+  const copyBtn = byId("copyUrlBtn");
+  const urlBox = byId("localUrl");
+
+  if (copyBtn) {
+    copyBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      let ip = state.localIp;
+      if (!ip && urlBox) {
+        let text = urlBox.textContent.trim();
+        text = text.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0];
+        ip = text;
+      }
+      window.copyToClipboard(ip, "📋 IP Address Copied to Clipboard");
+    });
+  }
+}
+
+async function bootstrap() {
+  const data = await fetchJSON("/api/local-info");
+  state.localIp = data.ip;
+  state.localAppPort = data.app_port;
+  state.localTcpPort = data.tcp_port;
+  const hostUrl = `http://${data.ip}:${data.app_port}`;
+  byId("localUrl").textContent = hostUrl;
+
+  const localAppPortEl = byId("localAppPort");
+  const localTcpPortEl = byId("localTcpPort");
+  if (localAppPortEl) localAppPortEl.textContent = data.app_port;
+  if (localTcpPortEl) localTcpPortEl.textContent = data.tcp_port;
+
+  const urlListDiv = byId("urlList");
+  if (urlListDiv) {
+    urlListDiv.innerHTML = "";
+    if (data.ip && data.app_port) {
+      const urlItem = document.createElement("div");
+      urlItem.className = "url-item";
+      urlItem.innerHTML = `
+        <code>http://${data.ip}:${data.app_port}</code>
+        <button class="copy-btn btn-sm" title="Copy IP" onclick="window.copyToClipboard('${data.ip}', '📋 IP Address Copied to Clipboard')">📋 Copy IP</button>
+      `;
+      urlListDiv.appendChild(urlItem);
+    }
+  }
+
+  await refreshOutbox();
+  await refreshInbox();
+  Toast.info("✨ FlashDrop Ready - Waiting for peer connection");
+
+  startInboxAutoRefresh();
+  monitorReceivingFiles();
+}
+
+function configureThemeToggle() {
+  const themeToggle = byId("themeToggle");
+  const themeIcon = themeToggle?.querySelector(".theme-icon");
+  const themeText = themeToggle?.querySelector(".theme-text");
+  
+  // Load saved theme or default to light mode
+  const savedTheme = localStorage.getItem("theme") || "light";
+  if (savedTheme === "dark") {
+    document.body.classList.add("dark-mode");
+    if (themeIcon) themeIcon.textContent = "☀️";
+    if (themeText) themeText.textContent = "Light Mode";
+  }
+  
+  themeToggle?.addEventListener("click", () => {
+    const isDark = document.body.classList.toggle("dark-mode");
+    if (themeIcon) themeIcon.textContent = isDark ? "☀️" : "🌙";
+    if (themeText) themeText.textContent = isDark ? "Light Mode" : "Night Shift";
+    localStorage.setItem("theme", isDark ? "dark" : "light");
+  });
+}
+
+window.copyToClipboard = function (text, message = "📋 Copied to Clipboard") {
+  if (!text) return;
+  const cleanText = text.trim();
+
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard
+      .writeText(cleanText)
+      .then(() => {
+        Toast.success(message);
+      })
+      .catch(() => {
+        fallbackCopyText(cleanText, message);
+      });
+  } else {
+    fallbackCopyText(cleanText, message);
+  }
+};
+
+function fallbackCopyText(text, message = "📋 Copied to Clipboard") {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.width = "2em";
+  textarea.style.height = "2em";
+  textarea.style.padding = "0";
+  textarea.style.border = "none";
+  textarea.style.outline = "none";
+  textarea.style.boxShadow = "none";
+  textarea.style.background = "transparent";
+  textarea.setAttribute("readonly", "");
+  document.body.appendChild(textarea);
+
+  textarea.focus();
+  textarea.select();
+  textarea.setSelectionRange(0, 999999);
+
+  let success = false;
+  try {
+    success = document.execCommand("copy");
+  } catch (e) {
+    success = false;
+  }
+  document.body.removeChild(textarea);
+
+  if (success) {
+    Toast.success(message);
+  } else {
+    window.prompt("Copy manually:", text);
+  }
+}
+
+// =============================================================================
+// USB CABLE TRANSFER & DEVICE MANAGEMENT (ANDROID & IPHONE)
+// =============================================================================
+
+function switchConnectionMode(mode) {
+  state.connectionMode = mode;
+  const wifiTab = byId("modeTabWifi");
+  const usbTab = byId("modeTabUsb");
+  const wifiPanel = byId("wifiModePanel");
+  const usbPanel = byId("usbModePanel");
+
+  if (mode === "usb") {
+    wifiTab?.classList.remove("active");
+    usbTab?.classList.add("active");
+    wifiPanel?.classList.add("hidden");
+    usbPanel?.classList.remove("hidden");
+    scanUsbDevices(true);
+  } else {
+    usbTab?.classList.remove("active");
+    wifiTab?.classList.add("active");
+    usbPanel?.classList.add("hidden");
+    wifiPanel?.classList.remove("hidden");
+    updateConnectionStatus(Boolean(state.peerIp), state.peerIp);
+  }
+}
+
+async function scanUsbDevices(isManual = false) {
+  const scanBtn = byId("scanUsbDevicesBtn");
+  const scanNowBtn = byId("scanUsbNowBtn");
+  if (scanBtn) setButtonLoading(scanBtn, true);
+  if (scanNowBtn) setButtonLoading(scanNowBtn, true);
+
+  try {
+    const data = await fetchJSON("/api/usb/devices", {}, 8000);
+    const devices = data.all_devices || [];
+    state.usbDevices = devices;
+    renderUsbDevices(data);
+
+    if (isManual) {
+      if (devices.length > 0) {
+        Toast.success(`🔌 Found ${devices.length} USB mobile device(s)!`);
+      } else {
+        Toast.info("ℹ️ No USB mobile device found. Please check cable & USB debugging.");
+      }
+    }
+  } catch (err) {
+    if (isManual) {
+      Toast.error(`USB scan failed: ${err.message}`);
+    }
+  } finally {
+    if (scanBtn) setButtonLoading(scanBtn, false);
+    if (scanNowBtn) setButtonLoading(scanNowBtn, false);
+  }
+}
+
+function renderUsbDevices(data) {
+  const container = byId("usbDevicesContainer");
+  const actionsArea = byId("usbActionsArea");
+  const selectEl = byId("usbDeviceSelect");
+  const devices = data.all_devices || [];
+
+  if (!container || !actionsArea || !selectEl) return;
+
+  if (devices.length === 0) {
+    container.innerHTML = `
+      <div id="usbEmptyState" class="usb-empty-state">
+        <div class="usb-empty-icon">🔌</div>
+        <h4 style="margin: 6px 0 4px; font-size: 0.95rem;">No USB Mobile Device Detected</h4>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 10px;">
+          Plug in your Android or iPhone with a USB cable to begin.
+        </p>
+        <button id="scanUsbNowBtn" class="btn btn-primary btn-sm" type="button">🔍 Detect Connected Devices</button>
+      </div>
+    `;
+    const btn = byId("scanUsbNowBtn");
+    if (btn) btn.addEventListener("click", () => scanUsbDevices(true));
+
+    actionsArea.classList.add("hidden");
+    state.selectedUsbSerial = "";
+    state.selectedUsbDevice = null;
+
+    if (state.connectionMode === "usb") {
+      const badge = byId("connectionStatus");
+      if (badge) {
+        badge.classList.remove("connected");
+        badge.textContent = "USB: No Device";
+      }
+    }
+    return;
+  }
+
+  // Populate Device Cards
+  container.innerHTML = devices
+    .map((dev) => {
+      const isAndroid = dev.platform === "android";
+      const icon = isAndroid ? "🤖" : "🍏";
+      const isSelected = dev.serial === state.selectedUsbSerial || (!state.selectedUsbSerial && dev === devices[0]);
+      const statusClass = dev.state === "ready" ? "status-connected" : "status-disconnected";
+      return `
+        <div class="usb-device-card ${isSelected ? 'selected' : ''}" data-serial="${dev.serial}">
+          <div class="usb-device-info">
+            <span class="usb-device-icon">${icon}</span>
+            <div class="usb-device-meta">
+              <h4>${dev.name || dev.model}</h4>
+              <span>${dev.platform.toUpperCase()} · ${dev.status_text || dev.state} · ${dev.serial}</span>
+            </div>
+          </div>
+          <span class="status-badge ${statusClass}">${dev.state === "ready" ? "Ready" : dev.state}</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  // Add click listener to cards
+  container.querySelectorAll(".usb-device-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const serial = card.getAttribute("data-serial");
+      selectUsbDevice(serial);
+    });
+  });
+
+  // Populate Select Dropdown
+  selectEl.innerHTML = devices
+    .map((dev) => {
+      const icon = dev.platform === "android" ? "🤖 Android:" : "🍏 iPhone:";
+      return `<option value="${dev.serial}">${icon} ${dev.name || dev.model} (${dev.serial})</option>`;
+    })
+    .join("");
+
+  actionsArea.classList.remove("hidden");
+
+  // Default selection if not already selected
+  const targetSerial = state.selectedUsbSerial && devices.some((d) => d.serial === state.selectedUsbSerial)
+    ? state.selectedUsbSerial
+    : devices[0].serial;
+
+  selectUsbDevice(targetSerial, data);
+}
+
+function selectUsbDevice(serial, dataContext = null) {
+  state.selectedUsbSerial = serial;
+  const dev = state.usbDevices.find((d) => d.serial === serial) || state.usbDevices[0];
+  state.selectedUsbDevice = dev;
+
+  const selectEl = byId("usbDeviceSelect");
+  if (selectEl && selectEl.value !== serial) {
+    selectEl.value = serial;
+  }
+
+  // Highlight card
+  const container = byId("usbDevicesContainer");
+  if (container) {
+    container.querySelectorAll(".usb-device-card").forEach((card) => {
+      if (card.getAttribute("data-serial") === serial) {
+        card.classList.add("selected");
+      } else {
+        card.classList.remove("selected");
+      }
+    });
+  }
+
+  if (!dev) return;
+
+  const androidBox = byId("androidActionsBox");
+  const iosBox = byId("iosActionsBox");
+
+  if (dev.platform === "android") {
+    androidBox?.classList.remove("hidden");
+    iosBox?.classList.add("hidden");
+  } else {
+    androidBox?.classList.add("hidden");
+    iosBox?.classList.remove("hidden");
+
+    // Configure iOS display
+    const iosNameEl = byId("iosDeviceName");
+    if (iosNameEl) iosNameEl.textContent = dev.name || "Apple iPhone";
+
+    const iosPill = byId("iosNetworkPill");
+    const iosDirectUrl = byId("iosDirectUrl");
+    const net = dev.usb_network || (dataContext && dataContext.ios_usb_network);
+    if (net && net.mac_ip) {
+      const directUrl = `http://${net.mac_ip}:${state.localAppPort || 5000}`;
+      if (iosDirectUrl) iosDirectUrl.textContent = directUrl;
+      if (iosPill) iosPill.classList.remove("hidden");
+    } else {
+      if (iosPill) iosPill.classList.add("hidden");
+    }
+  }
+
+  // Update Status Pill
+  if (state.connectionMode === "usb") {
+    const badge = byId("connectionStatus");
+    if (badge) {
+      badge.classList.add("connected");
+      badge.textContent = `✓ USB: ${dev.name || dev.model}`;
+    }
+  }
+
+  checkTetheringStatus();
+}
+
+async function sendSelectedToAndroid() {
+  const dev = state.selectedUsbDevice;
+  if (!dev || dev.platform !== "android") {
+    Toast.error("Please select an Android device.");
+    return;
+  }
+
+  const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
+  const totalCount = selectedItems.length;
+  if (!totalCount) {
+    Toast.error("Select at least one file from Outbox to send to Android.");
+    return;
+  }
+
+  const targetDir = byId("androidTargetDir")?.value?.trim() || "/sdcard/Download";
+  const btn = byId("sendToAndroidUsbBtn");
+  const mainSendBtn = byId("sendFiles");
+  if (btn) setButtonLoading(btn, true);
+  if (mainSendBtn) setButtonLoading(mainSendBtn, true);
+
+  state.currentOperation = "send";
+  state.cancelRequested = false;
+  state.transferStartTime = Date.now();
+  startTransferMonitoring();
+
+  Toast.info(`⚡ Pushing ${totalCount} file(s) to Android via USB cable...`);
+
+  let completedCount = 0;
+  let totalBytes = 0;
+
+  for (let i = 0; i < totalCount; i++) {
+    if (state.cancelRequested) {
+      Toast.info(`Transfer stopped. Successfully pushed ${completedCount} file(s).`);
+      break;
+    }
+
+    const file = selectedItems[i];
+    const pct = Math.round((i / totalCount) * 100);
+    const remaining = totalCount - completedCount;
+
+    // Update HUD
+    const speedBadge = byId("speedBadge");
+    if (speedBadge) {
+      speedBadge.classList.remove("hidden");
+      speedBadge.textContent = `⚡ Pushing ${i + 1}/${totalCount}`;
+    }
+    const filenameEl = byId("currentFileName");
+    if (filenameEl) filenameEl.textContent = `${file.name} (${remaining} left)`;
+    const bar = byId("bar");
+    if (bar) bar.style.width = `${pct}%`;
+    const pctEl = byId("progressPercent");
+    if (pctEl) {
+      pctEl.classList.remove("hidden");
+      pctEl.textContent = `${pct}%`;
+    }
+
+    try {
+      const res = await fetchJSON("/api/usb/android/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serial: dev.serial,
+          file_ids: [file.file_id],
+          target_dir: targetDir,
+        }),
+      }, 60000);
+
+      if (res.ok && res.transferred_count > 0) {
+        completedCount++;
+        totalBytes += (res.total_bytes || 0);
+
+        // One-by-one removal from Outbox selection
+        state.selected.delete(file.file_id);
+        renderOutbox();
+      }
+    } catch (err) {
+      console.warn(`Failed sending ${file.name}:`, err);
+    }
+  }
+
+  if (btn) setButtonLoading(btn, false);
+  if (mainSendBtn) setButtonLoading(mainSendBtn, false);
+
+  if (completedCount > 0) {
+    playSuccessChime();
+    const elapsed = Math.max((Date.now() - state.transferStartTime) / 1000, 0.1);
+    const speed = ((totalBytes / (1024 * 1024)) / elapsed).toFixed(1);
+    Toast.success(`🎉 Transferred ${completedCount} file(s) to ${targetDir} at ${speed} MB/s!`);
+    markTransferCompleted(totalBytes, completedCount, `USB Transfer Complete (${speed} MB/s)`);
+    state.selected.clear();
+    renderOutbox();
+  }
+}
+
+async function enableUsbReverseTunnel() {
+  const dev = state.selectedUsbDevice;
+  if (!dev || dev.platform !== "android") {
+    Toast.error("Please select an Android device.");
+    return;
+  }
+
+  const btn = byId("enableReverseTunnelBtn");
+  if (btn) setButtonLoading(btn, true);
+
+  try {
+    const res = await fetchJSON("/api/usb/android/reverse-tunnel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serial: dev.serial,
+        app_port: state.localAppPort || 5000,
+        tcp_port: state.localTcpPort || 9009,
+      }),
+    });
+
+    if (res.ok) {
+      const banner = byId("androidTunnelInfo");
+      if (banner) banner.classList.remove("hidden");
+      Toast.success(`🌐 USB Web Link activated! Open http://localhost:${state.localAppPort || 5000} on your phone.`);
+    } else {
+      Toast.error(`Could not activate USB link: ${res.errors?.join(", ") || res.error}`);
+    }
+  } catch (err) {
+    Toast.error(`Failed enabling reverse tunnel: ${err.message}`);
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+  }
+}
+
+async function sendSelectedToIos() {
+  const dev = state.selectedUsbDevice;
+  const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
+  if (!selectedItems.length) {
+    Toast.error("Select at least one file from Outbox to share with iPhone.");
+    return;
+  }
+
+  const btn = byId("sendToIosUsbBtn");
+  const mainSendBtn = byId("sendFiles");
+  if (btn) setButtonLoading(btn, true);
+  if (mainSendBtn) setButtonLoading(mainSendBtn, true);
+
+  Toast.info(`⚡ Preparing ${selectedItems.length} file(s) for iPhone transfer...`);
+
+  try {
+    const res = await fetchJSON("/api/usb/ios/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serial: dev ? dev.serial : "",
+        file_ids: selectedItems.map((f) => f.file_id),
+      }),
+    });
+
+    if (res.ok) {
+      playSuccessChime();
+      if (res.direct_usb_url) {
+        Toast.success(`🍏 USB Link active! Open ${res.direct_usb_url} on iPhone for direct download.`);
+      } else if (res.native_finder_revealed) {
+        Toast.success(`🍏 Files revealed in Finder! Drag to iPhone Files or use AirDrop.`);
+      } else {
+        Toast.success(`🍏 Prepared ${selectedItems.length} file(s) for iPhone.`);
+      }
+    } else {
+      Toast.error(`iPhone sharing error: ${res.error}`);
+    }
+  } catch (err) {
+    Toast.error(`iPhone transfer failed: ${err.message}`);
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+    if (mainSendBtn) setButtonLoading(mainSendBtn, false);
+  }
+}
+
+function openAndroidFilesModal() {
+  const dev = state.selectedUsbDevice;
+  if (!dev || dev.platform !== "android") {
+    Toast.error("Please select an Android device first.");
+    return;
+  }
+
+  const modal = byId("androidFilesModal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+
+  const pathInput = byId("androidPathInput");
+  const currentPath = pathInput?.value?.trim() || "/sdcard";
+  loadAndroidRemoteDirectory(currentPath);
+}
+
+function closeAndroidFilesModal() {
+  const modal = byId("androidFilesModal");
+  if (modal) modal.classList.add("hidden");
+  state.selectedAndroidRemoteFiles.clear();
+}
+
+function renderAndroidBreadcrumbs(path) {
+  const container = byId("androidBreadcrumbs");
+  if (!container) return;
+  container.innerHTML = "";
+
+  const clean = (path || "/sdcard").replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  const crumbs = [];
+
+  if (clean === "/") {
+    crumbs.push({ label: "💾 Root (/)", path: "/" });
+  } else if (clean.startsWith("/sdcard")) {
+    crumbs.push({ label: "📱 Internal Storage", path: "/sdcard" });
+    const rest = clean.slice("/sdcard".length).replace(/^\//, "");
+    if (rest) {
+      let currentSub = "/sdcard";
+      rest.split("/").forEach((seg) => {
+        if (!seg) return;
+        currentSub += "/" + seg;
+        crumbs.push({ label: seg, path: currentSub });
+      });
+    }
+  } else {
+    let currentSub = "";
+    clean.split("/").forEach((seg, idx) => {
+      if (!seg && idx === 0) {
+        crumbs.push({ label: "💾 Root", path: "/" });
+        return;
+      }
+      if (!seg) return;
+      currentSub += "/" + seg;
+      crumbs.push({ label: seg, path: currentSub });
+    });
+  }
+
+  crumbs.forEach((crumb, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement("span");
+      sep.className = "breadcrumb-separator";
+      sep.textContent = " › ";
+      container.appendChild(sep);
+    }
+
+    const item = document.createElement("span");
+    const isLast = idx === crumbs.length - 1;
+    item.className = isLast ? "breadcrumb-item breadcrumb-active" : "breadcrumb-item";
+    item.textContent = crumb.label;
+    if (!isLast) {
+      item.title = `Navigate to ${crumb.path}`;
+      item.addEventListener("click", () => {
+        loadAndroidRemoteDirectory(crumb.path);
+      });
+    }
+    container.appendChild(item);
+  });
+}
+
+async function loadAndroidRemoteDirectory(path) {
+  const dev = state.selectedUsbDevice;
+  if (!dev || dev.platform !== "android") return;
+
+  const loadingEl = byId("androidFilesLoading");
+  const listEl = byId("androidFilesList");
+  if (loadingEl) loadingEl.style.display = "block";
+  if (listEl) listEl.innerHTML = "";
+
+  state.currentAndroidRemotePath = path;
+  state.selectedAndroidRemoteFiles.clear();
+  updateAndroidSelectedCount();
+
+  const pathInput = byId("androidPathInput");
+  if (pathInput) pathInput.value = path;
+  renderAndroidBreadcrumbs(path);
+
+  // Highlight active quick chip
+  document.querySelectorAll(".quick-path-chips .path-chip").forEach((chip) => {
+    if (chip.getAttribute("data-path") === path) {
+      chip.classList.add("active");
+    } else {
+      chip.classList.remove("active");
+    }
+  });
+
+  try {
+    const data = await fetchJSON(
+      `/api/usb/android/files?serial=${encodeURIComponent(dev.serial)}&path=${encodeURIComponent(path)}`,
+    );
+
+    if (!data.ok) {
+      throw new Error(data.error || "Cannot list directory");
+    }
+
+    state.androidParentPath = data.parent_path || null;
+    state.androidRemoteItems = data.items || [];
+    renderAndroidRemoteFiles(state.androidRemoteItems);
+  } catch (err) {
+    if (listEl) {
+      listEl.innerHTML = `<li style="padding: 14px; color: #ef4444; text-align: center;">⚠️ ${err.message}</li>`;
+    }
+  } finally {
+    if (loadingEl) loadingEl.style.display = "none";
+  }
+}
+
+function renderAndroidRemoteFiles(items) {
+  const listEl = byId("androidFilesList");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  // Parent directory link if available
+  if (state.androidParentPath) {
+    const parentLi = document.createElement("li");
+    parentLi.className = "android-dir-row android-parent-row";
+    parentLi.innerHTML = `
+      <div class="file-info" style="cursor: pointer; width: 100%;">
+        <span class="file-badge-type badge-default">⬆️ UP</span>
+        <span style="font-weight: 700; color: var(--primary);">.. (Parent Directory)</span>
+      </div>
+    `;
+    parentLi.addEventListener("click", () => {
+      loadAndroidRemoteDirectory(state.androidParentPath);
+    });
+    listEl.appendChild(parentLi);
+  }
+
+  if (items.length === 0) {
+    listEl.innerHTML += `<li style="padding: 14px; color: var(--text-muted); text-align: center;">📂 This folder is empty</li>`;
+    return;
+  }
+
+  items.forEach((item) => {
+    const li = document.createElement("li");
+    const isDir = Boolean(item.is_dir);
+    li.className = isDir ? "android-dir-row" : "android-file-row";
+    li.setAttribute("data-path", item.path);
+
+    const infoDiv = document.createElement("div");
+    infoDiv.className = "file-info";
+
+    // Checkbox to select for import
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = state.selectedAndroidRemoteFiles.has(item.path);
+    cb.addEventListener("change", (e) => {
+      e.stopPropagation();
+      if (cb.checked) state.selectedAndroidRemoteFiles.add(item.path);
+      else state.selectedAndroidRemoteFiles.delete(item.path);
+      updateAndroidSelectedCount();
+    });
+    infoDiv.appendChild(cb);
+
+    const badgeSpan = document.createElement("span");
+    badgeSpan.className = "file-badge-type badge-default";
+    badgeSpan.textContent = isDir ? "📁 DIR" : "📄 FILE";
+    infoDiv.appendChild(badgeSpan);
+
+    const nameSpan = document.createElement("span");
+    nameSpan.style.fontWeight = isDir ? "600" : "500";
+    nameSpan.textContent = isDir ? `${item.name}/` : `${item.name} (${fmtBytes(item.size)})`;
+    infoDiv.appendChild(nameSpan);
+
+    if (isDir) {
+      const openHint = document.createElement("span");
+      openHint.className = "folder-open-hint";
+      openHint.textContent = "Open ➔";
+      infoDiv.appendChild(openHint);
+
+      // Clicking folder row navigates inside
+      li.style.cursor = "pointer";
+      li.title = `Click to enter ${item.name}/`;
+      li.addEventListener("click", (e) => {
+        if (e.target.tagName === "INPUT") return;
+        loadAndroidRemoteDirectory(item.path);
+      });
+    }
+
+    li.appendChild(infoDiv);
+    listEl.appendChild(li);
+  });
+}
+
+function updateAndroidSelectedCount() {
+  const countEl = byId("androidSelectedCount");
+  if (countEl) {
+    countEl.textContent = `${state.selectedAndroidRemoteFiles.size} item(s) selected`;
+  }
+}
+
+function markAndroidListItemCompleted(remotePath) {
+  const listEl = byId("androidFilesList");
+  if (!listEl) return;
+  const row = listEl.querySelector(`li[data-path="${CSS.escape(remotePath)}"]`);
+  if (row) {
+    const cb = row.querySelector("input[type='checkbox']");
+    if (cb) cb.checked = false;
+    row.classList.add("file-item-done");
+    const badge = row.querySelector(".file-badge-type");
+    if (badge) {
+      badge.className = "file-badge-type badge-done";
+      badge.textContent = "✅ DONE";
+    }
+  }
+}
+
+async function pullSelectedAndroidFiles() {
+  const dev = state.selectedUsbDevice;
+  if (!dev || dev.platform !== "android") return;
+
+  const remotePaths = [...state.selectedAndroidRemoteFiles];
+  const totalCount = remotePaths.length;
+  if (!totalCount) {
+    Toast.error("Select at least one file from the Android device to import.");
+    return;
+  }
+
+  const btn = byId("androidPullBtn");
+  const progressBox = byId("androidTransferProgress");
+  const statusEl = byId("androidTransferStatus");
+  const speedEl = byId("androidTransferSpeed");
+  const inboxCountEl = byId("androidInboxCount");
+  const remainingCountEl = byId("androidRemainingCount");
+  const percentEl = byId("androidPercent");
+  const barEl = byId("androidTransferBar");
+  const cancelBtn = byId("androidCancelPullBtn");
+
+  if (btn) setButtonLoading(btn, true);
+  if (progressBox) progressBox.classList.remove("hidden");
+  if (barEl) barEl.style.width = "0%";
+  if (inboxCountEl) inboxCountEl.textContent = "0";
+  if (remainingCountEl) remainingCountEl.textContent = String(totalCount);
+  if (percentEl) percentEl.textContent = "0%";
+  if (speedEl) speedEl.textContent = "⚡ Starting...";
+
+  // Also sync top dashboard HUD
+  const topBadge = byId("transferBadge");
+  const topSpeedBadge = byId("speedBadge");
+  const topBar = byId("bar");
+  const topProgressPct = byId("progressPercent");
+  const topFileName = byId("currentFileName");
+  const topFilesCompleted = byId("filesCompleted");
+  const topDetails = byId("transferDetails");
+
+  if (topBadge) {
+    topBadge.textContent = "USB Import";
+    topBadge.className = "status-badge status-active";
+    topBadge.style.background = "#10b981";
+    topBadge.style.color = "#fff";
+  }
+  if (topBar) {
+    topBar.style.width = "0%";
+    if (topBar.parentElement) topBar.parentElement.classList.remove("hidden");
+  }
+  if (topDetails) topDetails.style.display = "block";
+  if (topProgressPct) topProgressPct.classList.remove("hidden");
+  if (topFilesCompleted) topFilesCompleted.textContent = `0 / ${totalCount}`;
+
+  state.cancelAndroidPull = false;
+  if (cancelBtn) {
+    cancelBtn.onclick = () => {
+      state.cancelAndroidPull = true;
+      Toast.info("Stopping import after current file...");
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = "Stopping...";
+    };
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = "⏹️ Stop";
+  }
+
+  Toast.info(`📥 Importing ${totalCount} file(s) one-by-one from phone...`);
+
+  let completedCount = 0;
+  let totalBytes = 0;
+  const startTime = Date.now();
+
+  for (let i = 0; i < totalCount; i++) {
+    if (state.cancelAndroidPull) {
+      Toast.info(`Import stopped. Successfully imported ${completedCount} file(s).`);
+      break;
+    }
+
+    const fileStartTime = Date.now();
+    const currentPath = remotePaths[i];
+    const fileName = currentPath.split("/").pop() || currentPath;
+    const remainingCount = totalCount - completedCount;
+    const pct = Math.round((completedCount / totalCount) * 100);
+
+    // Update Live Progress in Modal HUD
+    if (statusEl) statusEl.textContent = `(${i + 1}/${totalCount}) ${fileName}`;
+    if (remainingCountEl) remainingCountEl.textContent = String(remainingCount);
+    if (percentEl) percentEl.textContent = `${pct}%`;
+    if (barEl) barEl.style.width = `${pct}%`;
+
+    // Update Live Progress in Main Top HUD
+    if (topFileName) topFileName.textContent = `📥 (${i + 1}/${totalCount}) ${fileName}`;
+    if (topBar) topBar.style.width = `${pct}%`;
+    if (topProgressPct) topProgressPct.textContent = `${pct}%`;
+    if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
+
+    try {
+      const res = await fetchJSON("/api/usb/android/pull", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serial: dev.serial,
+          remote_paths: [currentPath],
+        }),
+      }, 60000);
+
+      if (res.ok && res.result?.pulled?.length > 0) {
+        completedCount++;
+        const pulledItem = res.result.pulled[0];
+        const fileBytes = pulledItem.size || 0;
+        totalBytes += fileBytes;
+
+        // Calculate instantaneous speed
+        const fileElapsed = Math.max((Date.now() - fileStartTime) / 1000, 0.05);
+        const instantSpeed = ((fileBytes / (1024 * 1024)) / fileElapsed).toFixed(1);
+        const speedText = `⚡ ${instantSpeed} MB/s`;
+
+        // Update live stats in the Modal HUD
+        if (speedEl) speedEl.textContent = speedText;
+        if (inboxCountEl) inboxCountEl.textContent = String(completedCount);
+        if (remainingCountEl) remainingCountEl.textContent = String(totalCount - completedCount);
+        const newPct = Math.round((completedCount / totalCount) * 100);
+        if (percentEl) percentEl.textContent = `${newPct}%`;
+        if (barEl) barEl.style.width = `${newPct}%`;
+
+        // Update live stats in Top HUD
+        if (topSpeedBadge) {
+          topSpeedBadge.classList.remove("hidden");
+          topSpeedBadge.textContent = speedText;
+        }
+        if (topBar) topBar.style.width = `${newPct}%`;
+        if (topProgressPct) topProgressPct.textContent = `${newPct}%`;
+        if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
+
+        // One-by-one removal from selection set (instant countdown)
+        state.selectedAndroidRemoteFiles.delete(currentPath);
+        updateAndroidSelectedCount();
+
+        // Mark row visually done in real time
+        markAndroidListItemCompleted(currentPath);
+
+        // Update Mac Inbox in real time so files appear right away in Received Files box
+        if (res.inbox) {
+          state.inboxFiles = res.inbox;
+          renderInbox(state.inboxFiles);
+          const badge = byId("inboxCountBadge");
+          if (badge) badge.textContent = String(state.inboxFiles.length);
+        } else {
+          refreshInbox().catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn(`Error pulling ${fileName}:`, err);
+    }
+  }
+
+  // Update final state
+  if (barEl) barEl.style.width = "100%";
+  if (percentEl) percentEl.textContent = "100%";
+  if (remainingCountEl) remainingCountEl.textContent = "0";
+  if (statusEl) statusEl.textContent = state.cancelAndroidPull
+    ? `Stopped: ${completedCount} of ${totalCount} files imported`
+    : `✅ All ${completedCount} files imported into Inbox!`;
+
+  if (topBar) topBar.style.width = "100%";
+  if (topProgressPct) topProgressPct.textContent = "100%";
+  if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
+
+  if (btn) setButtonLoading(btn, false);
+  setTimeout(() => {
+    if (progressBox) progressBox.classList.add("hidden");
+    if (topBadge) {
+      topBadge.textContent = "Idle";
+      topBadge.className = "status-badge status-idle";
+      topBadge.style.background = "";
+      topBadge.style.color = "";
+    }
+    if (topSpeedBadge) topSpeedBadge.classList.add("hidden");
+    if (topBar && topBar.parentElement) topBar.parentElement.classList.add("hidden");
+    if (topProgressPct) topProgressPct.classList.add("hidden");
+    if (topFileName) topFileName.textContent = "";
+  }, 4000);
+
+  if (completedCount > 0) {
+    playSuccessChime();
+    const elapsed = Math.max((Date.now() - startTime) / 1000, 0.1);
+    const speed = ((totalBytes / (1024 * 1024)) / elapsed).toFixed(1);
+    Toast.success(`🎉 Imported ${completedCount} file(s) into Mac Inbox at ${speed} MB/s!`);
+    await refreshInbox();
+  }
+}
+
+// =============================================================================
+// WIRED USB INTERNET SHARING & TETHERING (PHONE TO MAC)
+// =============================================================================
+
+let tetherPollInterval = null;
+
+async function checkTetheringStatus(isManual = false) {
+  const statusBadge = byId("tetherStatusBadge");
+  const devNameEl = byId("tetherDevName");
+  const devSubEl = byId("tetherDevSub");
+  const devIconEl = byId("tetherDevIcon");
+  const requestBtn = byId("requestTetherBtn");
+  const requestBanner = byId("tetherRequestBanner");
+  const activeDashboard = byId("tetherActiveDashboard");
+  const ifaceNameEl = byId("tetherIfaceName");
+  const macIpEl = byId("tetherMacIp");
+  const gatewayEl = byId("tetherGateway");
+  const latencyBadge = byId("tetherLatencyBadge");
+
+  // Update connected device banner
+  const dev = state.selectedUsbDevice;
+  if (dev) {
+    if (devNameEl) devNameEl.textContent = `${dev.name || dev.model} (${dev.platform === 'android' ? 'Android' : 'iPhone'})`;
+    if (devSubEl) devSubEl.textContent = `Connected over USB cable · Serial: ${dev.serial}`;
+    if (devIconEl) devIconEl.textContent = dev.platform === 'android' ? '🤖' : '🍏';
+  } else {
+    if (devNameEl) devNameEl.textContent = "Scanning for USB Phone...";
+    if (devSubEl) devSubEl.textContent = "Plug in Android or iPhone with USB cable";
+    if (devIconEl) devIconEl.textContent = "📱";
+  }
+
+  try {
+    const res = await fetchJSON("/api/usb/tether/status");
+    if (!res || !res.ok) return;
+
+    if (res.is_tethered) {
+      if (tetherPollInterval) {
+        clearInterval(tetherPollInterval);
+        tetherPollInterval = null;
+      }
+      state.isRequestingTether = false;
+
+      if (statusBadge) {
+        statusBadge.textContent = "Active (Wired 5G)";
+        statusBadge.className = "status-badge status-connected";
+        statusBadge.style.background = "";
+        statusBadge.style.color = "";
+      }
+      if (requestBanner) requestBanner.classList.add("hidden");
+      if (activeDashboard) activeDashboard.classList.remove("hidden");
+
+      const act = res.active_interface || {};
+      if (ifaceNameEl) ifaceNameEl.textContent = act.name || act.interface || "USB Ethernet";
+      if (macIpEl) macIpEl.textContent = act.ip || "--";
+      if (gatewayEl) gatewayEl.textContent = res.default_gateway || "--";
+      if (latencyBadge && res.ping_ms) {
+        latencyBadge.textContent = `⚡ Latency: ${res.ping_ms} ms`;
+      }
+
+      if (requestBtn) {
+        requestBtn.className = "btn btn-success btn-tether-main";
+        requestBtn.innerHTML = `<span>✅ Mobile Internet Connected</span>`;
+      }
+
+      if (isManual) {
+        Toast.success(`🟢 Wired phone internet is active! Mac IP: ${act.ip || ''}`);
+      }
+    } else {
+      if (activeDashboard) activeDashboard.classList.add("hidden");
+
+      if (state.isRequestingTether) {
+        if (statusBadge) {
+          statusBadge.textContent = "Waiting for Accept...";
+          statusBadge.className = "status-badge status-idle";
+          statusBadge.style.background = "#3b82f6";
+          statusBadge.style.color = "#fff";
+        }
+        if (requestBanner) requestBanner.classList.remove("hidden");
+      } else {
+        if (statusBadge) {
+          statusBadge.textContent = "Not Tethered";
+          statusBadge.className = "status-badge status-disconnected";
+          statusBadge.style.background = "";
+          statusBadge.style.color = "";
+        }
+        if (requestBanner) requestBanner.classList.add("hidden");
+        if (requestBtn) {
+          requestBtn.className = "btn btn-primary btn-tether-main";
+          requestBtn.innerHTML = `<span>⚡ Request Phone Internet via USB</span><span class="btn-spinner"></span>`;
+        }
+      }
+
+      if (isManual) {
+        Toast.info("USB Tethering is not active yet. Tap 'USB Tethering' on phone screen.");
+      }
+    }
+  } catch (err) {
+    console.debug("Tether status check error:", err);
+  }
+}
+
+async function requestPhoneInternet() {
+  const dev = state.selectedUsbDevice;
+  const platform = dev?.platform || "android";
+  const serial = dev?.serial || "";
+
+  const btn = byId("requestTetherBtn");
+  const requestBanner = byId("tetherRequestBanner");
+  const statusBadge = byId("tetherStatusBadge");
+  const pollingText = byId("tetherPollingText");
+
+  if (btn) setButtonLoading(btn, true);
+  state.isRequestingTether = true;
+
+  if (statusBadge) {
+    statusBadge.textContent = "Waiting for Accept...";
+    statusBadge.className = "status-badge status-idle";
+    statusBadge.style.background = "#3b82f6";
+    statusBadge.style.color = "#fff";
+  }
+
+  if (requestBanner) requestBanner.classList.remove("hidden");
+  if (pollingText) pollingText.textContent = "Request sent to phone. Listening for wired connection...";
+
+  try {
+    const res = await fetchJSON("/api/usb/tether/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ serial, platform }),
+    });
+
+    if (res && res.ok) {
+      Toast.info("📲 Request sent to phone! Tap 'USB Tethering' on your phone screen to accept.");
+    } else {
+      Toast.error(res?.error || "Could not send tethering request to phone.");
+    }
+  } catch (err) {
+    Toast.error("Failed to communicate with phone.");
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+  }
+
+  // Poll for connection every 1.5s for up to 60s
+  if (tetherPollInterval) clearInterval(tetherPollInterval);
+  let pollAttempts = 0;
+  tetherPollInterval = setInterval(async () => {
+    pollAttempts++;
+    if (pollAttempts > 40) {
+      clearInterval(tetherPollInterval);
+      tetherPollInterval = null;
+      state.isRequestingTether = false;
+      checkTetheringStatus();
+      Toast.info("Tether request timed out. You can tap 'Request Phone Internet' again.");
+      return;
+    }
+
+    try {
+      const statusRes = await fetchJSON("/api/usb/tether/status");
+      if (statusRes && statusRes.is_tethered) {
+        clearInterval(tetherPollInterval);
+        tetherPollInterval = null;
+        state.isRequestingTether = false;
+        playSuccessChime();
+        Toast.success("🎉 Mobile internet connected to Mac over high-speed USB!");
+        await checkTetheringStatus();
+        // Automatically run live speed test
+        runTetherSpeedTest();
+      }
+    } catch (e) {}
+  }, 1500);
+}
+
+async function runTetherSpeedTest() {
+  const btn = byId("runSpeedTestBtn");
+  const speedVal = byId("tetherSpeedVal");
+  const latencyBadge = byId("tetherLatencyBadge");
+
+  if (btn) setButtonLoading(btn, true);
+  if (speedVal) speedVal.textContent = "Testing...";
+
+  Toast.info("🚀 Measuring live download speed & ping over phone link...");
+
+  try {
+    const res = await fetchJSON("/api/usb/tether/speedtest", { method: "POST" }, 10000);
+    if (res && res.ok) {
+      if (speedVal) speedVal.textContent = `${res.speed_mbps} Mbps`;
+      if (latencyBadge && res.ping_ms) {
+        latencyBadge.textContent = `⚡ Latency: ${res.ping_ms} ms`;
+      }
+      Toast.success(`⚡ Live Speed: ${res.speed_mbps} Mbps (Ping: ${res.ping_ms} ms)`);
+    } else {
+      if (speedVal) speedVal.textContent = "-- Mbps";
+      Toast.error("Speed test failed. Check internet connection.");
+    }
+  } catch (err) {
+    if (speedVal) speedVal.textContent = "-- Mbps";
+    Toast.error("Speed test timed out.");
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+
+  configureDropzone();
+  configureCopyButton();
+  configureThemeToggle();
+
+  // Show All IPs button
+  const showAllIpsBtn = byId("showAllIps");
+  if (showAllIpsBtn) {
+    showAllIpsBtn.addEventListener("click", async () => {
+      const allIpsBox = byId("allIpsBox");
+      if (!allIpsBox) return;
+
+      if (allIpsBox.style.display === "none" || !allIpsBox.style.display) {
+        try {
+          const res = await fetch("/api/local-info");
+          const data = await res.json();
+          const ips = data.all_ips || [];
+          const port = data.app_port || 5000;
+          
+          if (!ips.length) {
+            allIpsBox.innerHTML = "<p style='color: #64748b; margin-top: 6px;'>No additional network IPs found</p>";
+          } else {
+            allIpsBox.innerHTML = ips
+              .map(
+                (ip) =>
+                  `<div style="margin-bottom:6px; display:flex; gap:8px; align-items:center;"><code>http://${ip}:${port}</code> <button class='copy-btn btn-sm' onclick='window.copyToClipboard("${ip}", "📋 IP Address Copied to Clipboard")' title="Copy IP">📋 Copy IP</button></div>`
+              )
+              .join("");
+          }
+          allIpsBox.style.display = "block";
+          showAllIpsBtn.textContent = "Hide All IPs";
+        } catch (e) {
+          Toast.error("Failed to load network IPs");
+        }
+      } else {
+        allIpsBox.style.display = "none";
+        showAllIpsBtn.textContent = "Show All IPs";
+      }
+    });
+  }
+
+  // Connect & Send buttons
+  const connectBtn = byId("connectPeer");
+  if (connectBtn) {
+    connectBtn.addEventListener("click", connectPeer);
+    addButtonClickAnimation(connectBtn);
+  }
+
+  const sendBtn = byId("sendFiles");
+  if (sendBtn) {
+    sendBtn.addEventListener("click", sendFiles);
+    addButtonClickAnimation(sendBtn);
+  }
+
+  // Mobile Device Direct Send to Mac Button
+  const sendDirectToMacBtn = byId("sendDirectToMacBtn");
+  if (sendDirectToMacBtn) {
+    const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const isClientHost = window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
+    if (isMobileDevice || isClientHost) {
+      sendDirectToMacBtn.style.display = "block";
+    }
+
+    sendDirectToMacBtn.addEventListener("click", async () => {
+      const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
+      if (!selectedItems.length) {
+        Toast.error("Select at least one file from Outbox to send to Mac.");
+        return;
+      }
+      setButtonLoading(sendDirectToMacBtn, true);
+      Toast.info(`📤 Sending ${selectedItems.length} file(s) directly to Mac...`);
+      try {
+        const res = await fetchJSON("/api/transfer-to-inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            file_ids: selectedItems.map((f) => f.file_id),
+          }),
+        });
+        if (res.ok) {
+          playSuccessChime();
+          Toast.success(`🎉 Sent ${selectedItems.length} file(s) directly to Mac Received Files!`);
+          state.selected.clear();
+          renderOutbox();
+          await refreshInbox();
+        } else {
+          Toast.error(`Send failed: ${res.error}`);
+        }
+      } catch (err) {
+        Toast.error(`Send failed: ${err.message}`);
+      } finally {
+        setButtonLoading(sendDirectToMacBtn, false);
+      }
+    });
+  }
+
+
+  // Outbox control buttons
+  const downloadSelectedOutboxBtn = byId("downloadSelectedOutbox");
+  if (downloadSelectedOutboxBtn) {
+    downloadSelectedOutboxBtn.addEventListener("click", () => openDownloadModal("outbox"));
+  }
+
+  const deleteSelectedOutboxBtn = byId("deleteSelectedOutbox");
+  if (deleteSelectedOutboxBtn) deleteSelectedOutboxBtn.addEventListener("click", deleteSelectedOutbox);
+
+  const deleteAllOutboxBtn = byId("deleteAllOutbox");
+  if (deleteAllOutboxBtn) deleteAllOutboxBtn.addEventListener("click", deleteAllOutbox);
+
+  const selectAllOutboxBtn = byId("selectAllOutbox");
+  if (selectAllOutboxBtn) selectAllOutboxBtn.addEventListener("click", toggleSelectAllOutbox);
+
+  const refreshOutboxBtn = byId("refreshOutbox");
+  if (refreshOutboxBtn) {
+    refreshOutboxBtn.addEventListener("click", async () => {
+      try {
+        await refreshOutbox();
+        Toast.info("🔄 Outbox refreshed");
+      } catch (err) {
+        Toast.error("Failed to refresh outbox");
+      }
+    });
+  }
+
+  // Inbox control buttons
+  const selectAllInboxBtn = byId("selectAllInbox");
+  if (selectAllInboxBtn) selectAllInboxBtn.addEventListener("click", toggleSelectAllInbox);
+
+  const downloadSelectedInboxBtn = byId("downloadSelectedInbox");
+  if (downloadSelectedInboxBtn) {
+    downloadSelectedInboxBtn.addEventListener("click", () => openDownloadModal("inbox"));
+  }
+
+  // Download Modal controls
+  const closeDownloadModalBtn = byId("closeDownloadModal");
+  const downloadModal = byId("downloadModal");
+  if (closeDownloadModalBtn && downloadModal) {
+    closeDownloadModalBtn.addEventListener("click", closeDownloadModal);
+    downloadModal.addEventListener("click", (e) => {
+      if (e.target === downloadModal) closeDownloadModal();
+    });
+  }
+
+  const downloadAsZipBtn = byId("downloadAsZipBtn");
+  if (downloadAsZipBtn) downloadAsZipBtn.addEventListener("click", downloadSelectedAsZip);
+
+  const downloadIndividuallyBtn = byId("downloadIndividuallyBtn");
+  if (downloadIndividuallyBtn) downloadIndividuallyBtn.addEventListener("click", downloadSelectedIndividually);
+
+  const deleteSelectedInboxBtn = byId("deleteSelectedInbox");
+  if (deleteSelectedInboxBtn) deleteSelectedInboxBtn.addEventListener("click", deleteSelectedInbox);
+
+  const deleteAllInboxBtn = byId("deleteAllInbox");
+  if (deleteAllInboxBtn) deleteAllInboxBtn.addEventListener("click", deleteAllInbox);
+
+  const refreshInboxBtn = byId("refreshInbox");
+  if (refreshInboxBtn) {
+    refreshInboxBtn.addEventListener("click", async () => {
+      try {
+        await refreshInbox();
+        Toast.info("🔄 Inbox refreshed");
+      } catch (err) {
+        Toast.error("Failed to refresh inbox");
+      }
+    });
+  }
+
+  const cancelTransferBtn = byId("cancelTransfer");
+  if (cancelTransferBtn) cancelTransferBtn.addEventListener("click", cancelCurrentTransfer);
+
+  // QR Code Modal handling
+  const openQrBtn = byId("openQrBtn");
+  const closeQrModalBtn = byId("closeQrModal");
+  const qrModal = byId("qrModal");
+  const qrCodeImg = byId("qrCodeImg");
+  const qrCanvas = byId("qrCanvas");
+  const copyQrUrlBtn = byId("copyQrUrlBtn");
+  const openQrUrlLink = byId("openQrUrlLink");
+
+  if (openQrBtn && qrModal) {
+    openQrBtn.addEventListener("click", () => {
+      let hostUrlText = byId("localUrl") ? byId("localUrl").textContent.trim() : "";
+      if (!hostUrlText.startsWith("http://") && !hostUrlText.startsWith("https://")) {
+        hostUrlText = `http://${hostUrlText}`;
+      }
+
+      const qrUrlText = byId("qrUrlText");
+      if (qrUrlText) qrUrlText.textContent = hostUrlText;
+      if (openQrUrlLink) openQrUrlLink.href = hostUrlText;
+
+      // Render high quality QR code for Google Lens / Camera auto-detection
+      if (qrCanvas && window.QRCode) {
+        qrCanvas.innerHTML = "";
+        qrCanvas.style.display = "block";
+        if (qrCodeImg) qrCodeImg.style.display = "none";
+        try {
+          QRCode.toCanvas(hostUrlText, { width: 260, margin: 2 }, function (err, canvas) {
+            if (!err && canvas) {
+              qrCanvas.appendChild(canvas);
+            } else if (qrCodeImg) {
+              qrCanvas.style.display = "none";
+              qrCodeImg.style.display = "block";
+              qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+            }
+          });
+        } catch (e) {
+          if (qrCodeImg) {
+            qrCanvas.style.display = "none";
+            qrCodeImg.style.display = "block";
+            qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+          }
+        }
+      } else if (qrCodeImg) {
+        if (qrCanvas) qrCanvas.style.display = "none";
+        qrCodeImg.style.display = "block";
+        qrCodeImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(hostUrlText)}`;
+      }
+
+      qrModal.classList.remove("hidden");
+    });
+  }
+
+  if (copyQrUrlBtn) {
+    copyQrUrlBtn.addEventListener("click", () => {
+      const qrUrlText = byId("qrUrlText");
+      if (qrUrlText) window.copyToClipboard(qrUrlText.textContent.trim(), "📋 URL Copied to Clipboard");
+    });
+  }
+
+  if (closeQrModalBtn && qrModal) {
+    closeQrModalBtn.addEventListener("click", () => {
+      qrModal.classList.add("hidden");
+    });
+    qrModal.addEventListener("click", (e) => {
+      if (e.target === qrModal) qrModal.classList.add("hidden");
+    });
+  }
+
+  // Keyboard Shortcuts Modal handling
+  const shortcutsBtn = byId("shortcutsBtn");
+  const floatingShortcutsBtn = byId("floatingShortcutsBtn");
+  const closeShortcutsModalBtn = byId("closeShortcutsModal");
+  const shortcutsModal = byId("shortcutsModal");
+
+  if (shortcutsBtn) shortcutsBtn.addEventListener("click", openShortcutsModal);
+  if (floatingShortcutsBtn) floatingShortcutsBtn.addEventListener("click", openShortcutsModal);
+
+  if (closeShortcutsModalBtn && shortcutsModal) {
+    closeShortcutsModalBtn.addEventListener("click", closeShortcutsModal);
+    shortcutsModal.addEventListener("click", (e) => {
+      if (e.target === shortcutsModal) closeShortcutsModal();
+    });
+  }
+
+  // Global Keyboard Shortcuts
+  document.addEventListener("keydown", handleGlobalShortcuts);
+
+  // Inbox Search input listener
+  const inboxSearchInput = byId("inboxSearch");
+  if (inboxSearchInput) {
+    inboxSearchInput.addEventListener("input", () => {
+      renderInbox(state.inboxFiles || []);
+    });
+  }
+
+  // Dropzone drag highlight effect
+  const dropzoneEl = byId("dropzone");
+  if (dropzoneEl) {
+    ['dragenter', 'dragover'].forEach(eventName => {
+      dropzoneEl.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzoneEl.classList.add('drag-active');
+      }, false);
+    });
+    ['dragleave', 'drop'].forEach(eventName => {
+      dropzoneEl.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzoneEl.classList.remove('drag-active');
+      }, false);
+    });
+  }
+
+  // Connection Mode Tabs (Wi-Fi vs USB Cable)
+  const modeTabWifi = byId("modeTabWifi");
+  const modeTabUsb = byId("modeTabUsb");
+  if (modeTabWifi) modeTabWifi.addEventListener("click", () => switchConnectionMode("wifi"));
+  if (modeTabUsb) modeTabUsb.addEventListener("click", () => switchConnectionMode("usb"));
+
+  // USB Device Scanning & Controls
+  const scanUsbDevicesBtn = byId("scanUsbDevicesBtn");
+  if (scanUsbDevicesBtn) scanUsbDevicesBtn.addEventListener("click", () => scanUsbDevices(true));
+
+  const scanUsbNowBtn = byId("scanUsbNowBtn");
+  if (scanUsbNowBtn) scanUsbNowBtn.addEventListener("click", () => scanUsbDevices(true));
+
+  const usbDeviceSelect = byId("usbDeviceSelect");
+  if (usbDeviceSelect) {
+    usbDeviceSelect.addEventListener("change", (e) => {
+      selectUsbDevice(e.target.value);
+    });
+  }
+
+  // Quick target folder chips for Android
+  document.querySelectorAll(".target-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const dir = chip.getAttribute("data-dir");
+      const targetInput = byId("androidTargetDir");
+      if (targetInput && dir) {
+        targetInput.value = dir;
+        Toast.info(`Target folder set to ${dir}`);
+      }
+    });
+  });
+
+  // Android USB Action Buttons
+  const sendToAndroidUsbBtn = byId("sendToAndroidUsbBtn");
+  if (sendToAndroidUsbBtn) sendToAndroidUsbBtn.addEventListener("click", sendSelectedToAndroid);
+
+  const openAndroidFilesBtn = byId("openAndroidFilesBtn");
+  if (openAndroidFilesBtn) openAndroidFilesBtn.addEventListener("click", openAndroidFilesModal);
+
+  const enableReverseTunnelBtn = byId("enableReverseTunnelBtn");
+  if (enableReverseTunnelBtn) enableReverseTunnelBtn.addEventListener("click", enableUsbReverseTunnel);
+
+  const androidOpenTetheringBtn = byId("androidOpenTetheringBtn");
+  if (androidOpenTetheringBtn) {
+    androidOpenTetheringBtn.addEventListener("click", async () => {
+      const dev = state.selectedUsbDevice;
+      if (!dev || dev.platform !== "android") {
+        Toast.error("Please connect and select an Android phone over USB first.");
+        return;
+      }
+      setButtonLoading(androidOpenTetheringBtn, true);
+      try {
+        const res = await fetchJSON("/api/usb/android/tethering", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ serial: dev.serial }),
+        });
+        if (res.ok) {
+          Toast.success("📱 Opened Tethering settings on your phone! Turn ON 'USB Tethering' switch to share phone data with Mac.");
+        } else {
+          Toast.error(res.error || "Failed opening tethering settings.");
+        }
+      } catch (err) {
+        Toast.error("Failed to communicate with phone.");
+      } finally {
+        setButtonLoading(androidOpenTetheringBtn, false);
+      }
+    });
+  }
+
+  // iPhone USB Action Buttons
+  const sendToIosUsbBtn = byId("sendToIosUsbBtn");
+  if (sendToIosUsbBtn) sendToIosUsbBtn.addEventListener("click", sendSelectedToIos);
+
+  const copyIosUrlBtn = byId("copyIosUrlBtn");
+  if (copyIosUrlBtn) {
+    copyIosUrlBtn.addEventListener("click", () => {
+      const urlText = byId("iosDirectUrl")?.textContent?.trim() || "";
+      if (urlText) window.copyToClipboard(urlText, "📋 iPhone USB URL Copied!");
+    });
+  }
+
+  const qrIosUrlBtn = byId("qrIosUrlBtn");
+  if (qrIosUrlBtn) {
+    qrIosUrlBtn.addEventListener("click", () => {
+      const urlText = byId("iosDirectUrl")?.textContent?.trim() || "";
+      if (urlText) {
+        const qrUrlText = byId("qrUrlText");
+        if (qrUrlText) qrUrlText.textContent = urlText;
+        const qrCanvas = byId("qrCanvas");
+        const qrModal = byId("qrModal");
+        if (qrCanvas && window.QRCode) {
+          qrCanvas.innerHTML = "";
+          QRCode.toCanvas(urlText, { width: 260, margin: 2 }, (err, cvs) => {
+            if (!err && cvs) qrCanvas.appendChild(cvs);
+          });
+        }
+        if (qrModal) qrModal.classList.remove("hidden");
+      }
+    });
+  }
+
+  // Android Files Browser Modal controls
+  const closeAndroidFilesModalBtn = byId("closeAndroidFilesModal");
+  const androidFilesModal = byId("androidFilesModal");
+  if (closeAndroidFilesModalBtn && androidFilesModal) {
+    closeAndroidFilesModalBtn.addEventListener("click", closeAndroidFilesModal);
+    androidFilesModal.addEventListener("click", (e) => {
+      if (e.target === androidFilesModal) closeAndroidFilesModal();
+    });
+  }
+
+  const androidRefreshPathBtn = byId("androidRefreshPathBtn");
+  if (androidRefreshPathBtn) {
+    androidRefreshPathBtn.addEventListener("click", () => {
+      const path = byId("androidPathInput")?.value?.trim() || "/sdcard";
+      loadAndroidRemoteDirectory(path);
+    });
+  }
+
+  const androidPathInput = byId("androidPathInput");
+  if (androidPathInput) {
+    androidPathInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const path = androidPathInput.value.trim() || "/sdcard";
+        loadAndroidRemoteDirectory(path);
+      }
+    });
+  }
+
+  const androidGoUpBtn = byId("androidGoUpBtn");
+  if (androidGoUpBtn) {
+    androidGoUpBtn.addEventListener("click", () => {
+      const parent = state.androidParentPath || "/sdcard";
+      loadAndroidRemoteDirectory(parent);
+    });
+  }
+
+  const androidSetTargetBtn = byId("androidSetTargetBtn");
+  if (androidSetTargetBtn) {
+    androidSetTargetBtn.addEventListener("click", () => {
+      const cur = state.currentAndroidRemotePath || "/sdcard";
+      const targetInput = byId("androidTargetDir");
+      if (targetInput) {
+        targetInput.value = cur;
+        Toast.success(`Target send destination set to ${cur}`);
+      }
+    });
+  }
+
+  document.querySelectorAll(".quick-path-chips .path-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const p = chip.getAttribute("data-path");
+      const pathInput = byId("androidPathInput");
+      if (pathInput && p) {
+        pathInput.value = p;
+        loadAndroidRemoteDirectory(p);
+      }
+    });
+  });
+
+  const androidSelectAllBtn = byId("androidSelectAllBtn");
+  if (androidSelectAllBtn) {
+    androidSelectAllBtn.addEventListener("click", () => {
+      const files = state.androidRemoteItems.filter((i) => !i.is_dir);
+      if (state.selectedAndroidRemoteFiles.size < files.length) {
+        files.forEach((f) => state.selectedAndroidRemoteFiles.add(f.path));
+        androidSelectAllBtn.textContent = "Clear Selection";
+      } else {
+        state.selectedAndroidRemoteFiles.clear();
+        androidSelectAllBtn.textContent = "Select All";
+      }
+      renderAndroidRemoteFiles(state.androidRemoteItems);
+      updateAndroidSelectedCount();
+    });
+  }
+
+  const androidPullBtn = byId("androidPullBtn");
+  if (androidPullBtn) androidPullBtn.addEventListener("click", pullSelectedAndroidFiles);
+
+  // Wired USB Tethering Card Event Listeners
+  const requestTetherBtn = byId("requestTetherBtn");
+  if (requestTetherBtn) requestTetherBtn.addEventListener("click", requestPhoneInternet);
+
+  const runSpeedTestBtn = byId("runSpeedTestBtn");
+  if (runSpeedTestBtn) runSpeedTestBtn.addEventListener("click", runTetherSpeedTest);
+
+  const refreshTetherBtn = byId("refreshTetherBtn");
+  if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => checkTetheringStatus(true));
+
+  const openTetherSettingsDirectBtn = byId("openTetherSettingsDirectBtn");
+  if (openTetherSettingsDirectBtn) {
+    openTetherSettingsDirectBtn.addEventListener("click", async () => {
+      const dev = state.selectedUsbDevice;
+      if (!dev || dev.platform !== "android") {
+        Toast.error("Please connect an Android phone over USB first.");
+        return;
+      }
+      try {
+        const res = await fetchJSON("/api/usb/android/tethering", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ serial: dev.serial }),
+        });
+        if (res && res.ok) {
+          Toast.info("📱 Opened Tethering settings on phone screen.");
+        }
+      } catch (e) {}
+    });
+  }
+
+  // Initial check of tethering status and periodic status check
+  checkTetheringStatus();
+  setInterval(() => {
+    checkTetheringStatus();
+  }, 10000);
+
+  // Background USB Device Scanner every 6 seconds if in USB mode
+  setInterval(() => {
+    if (state.connectionMode === "usb") {
+      scanUsbDevices(false);
+    }
+  }, 6000);
+
+  bootstrap().catch((err) => {
+    Toast.error(err.message);
+    setStatus(err.message);
+  });
+
+  
+  // Auto-refresh functionality for real-time updates
+  function startAutoRefresh() {
+    // Refresh inbox every 3 seconds
+    setInterval(async () => {
+      try {
+        await refreshInbox();
+      } catch (err) {
+        // Silent refresh errors
+      }
+    }, 3000);
+    
+    // Refresh outbox every 5 seconds
+    setInterval(async () => {
+      try {
+        await refreshOutbox();
+      } catch (err) {
+        // Silent refresh errors
+      }
+    }, 5000);
+  }
+  
+  // Start auto-refresh after initialization
+  setTimeout(() => {
+    startAutoRefresh();
+  }, 1000);
+});
+

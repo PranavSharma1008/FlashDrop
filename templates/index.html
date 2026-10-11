@@ -1,0 +1,740 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FlashDrop - Fast Local P2P File Sharing</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+  </head>
+  <body>
+    <!-- Toast Container -->
+    <div id="toastContainer" class="toast-container"></div>
+
+    <!-- QR Code Modal -->
+    <div id="qrModal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">📱</span>
+            <h3>Scan to Connect</h3>
+          </div>
+          <button id="closeQrModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-subtitle">Point your Camera or Google Lens to instantly open FlashDrop on another phone or computer.</p>
+          <div id="qrCodeContainer" class="qr-container">
+            <div id="qrCanvas"></div>
+            <img id="qrCodeImg" src="" alt="QR Code" style="display:none;" />
+          </div>
+          <div class="qr-url-display">
+            <span class="qr-url-label">Direct Peer URL</span>
+            <code id="qrUrlText">http://{{ local_ip }}:{{ app_port }}</code>
+          </div>
+          <div class="qr-actions">
+            <button id="copyQrUrlBtn" class="btn btn-secondary btn-sm">📋 Copy Link</button>
+            <a id="openQrUrlLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">🚀 Open in Browser</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Download Options Modal -->
+    <div id="downloadModal" class="modal-overlay hidden">
+      <div class="modal-card download-modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">📥</span>
+            <h3 id="downloadModalTitle">Download Selected Files</h3>
+          </div>
+          <button id="closeDownloadModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="downloadModalSubtitle" class="modal-subtitle">
+            Choose format to download <strong><span id="downloadSelectedCount">0</span> selected file(s)</strong>
+          </p>
+          <div class="download-options-grid">
+            <button id="downloadAsZipBtn" class="download-option-card option-zip">
+              <div class="option-icon">📦</div>
+              <div class="option-details">
+                <span class="option-title">Download as ZIP Archive (.zip)</span>
+                <span class="option-desc">Fast bundle! Bundles all selected files into 1 compressed archive.</span>
+              </div>
+            </button>
+            <button id="downloadIndividuallyBtn" class="download-option-card option-individual">
+              <div class="option-icon">📁</div>
+              <div class="option-details">
+                <span class="option-title">Download Files Individually</span>
+                <span class="option-desc">Downloads files directly into your device's Downloads folder.</span>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Android Device File Browser Modal -->
+    <div id="androidFilesModal" class="modal-overlay hidden">
+      <div class="modal-card android-files-modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">🤖</span>
+            <h3 id="androidFilesModalTitle">Browse Android Device Storage</h3>
+          </div>
+          <button id="closeAndroidFilesModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+        <div class="modal-body">
+          <div class="android-path-bar">
+            <button id="androidGoUpBtn" class="btn btn-secondary btn-sm" type="button" title="Go up to parent folder">⬆️ Up</button>
+            <input type="text" id="androidPathInput" value="/sdcard" class="ip-input android-path-input" placeholder="/sdcard" />
+            <button id="androidRefreshPathBtn" class="btn btn-secondary btn-sm" type="button">🔄 Browse</button>
+          </div>
+          <!-- Clickable Breadcrumbs for Full Device Navigation -->
+          <div id="androidBreadcrumbs" class="android-breadcrumbs-bar"></div>
+          <div class="quick-path-chips">
+            <button type="button" class="path-chip" data-path="/sdcard">📱 Internal Storage</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Download">📁 Downloads</button>
+            <button type="button" class="path-chip" data-path="/sdcard/DCIM">📷 Photos (DCIM)</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Pictures">🖼 Pictures</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Documents">📄 Documents</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Music">🎵 Music</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Movies">🎬 Movies</button>
+            <button type="button" class="path-chip" data-path="/sdcard/Android/media/com.whatsapp/WhatsApp/Media">💬 WhatsApp</button>
+            <button type="button" class="path-chip" data-path="/">💾 Root (/)</button>
+          </div>
+          <p class="modal-subtitle" style="margin-top: 10px; margin-bottom: 8px;">Click any folder to navigate inside, or select files to import directly into your Mac Inbox over USB:</p>
+          <!-- Real-Time Transfer HUD with Speed, Remaining, and Inbox Counters -->
+          <div id="androidTransferProgress" class="android-transfer-hud hidden">
+            <div class="hud-top-bar">
+              <div class="hud-file-info">
+                <span class="hud-pulse-dot"></span>
+                <span id="androidTransferStatus" class="hud-filename-text">Importing file...</span>
+              </div>
+              <div class="hud-actions-right">
+                <span id="androidTransferSpeed" class="hud-speed-badge">⚡ 0.0 MB/s</span>
+                <button id="androidCancelPullBtn" class="btn btn-danger-outline btn-xs" type="button">⏹️ Stop</button>
+              </div>
+            </div>
+
+            <div class="hud-progress-track">
+              <div id="androidTransferBar" class="hud-progress-bar" style="width: 0%;"></div>
+            </div>
+
+            <div class="hud-stats-grid">
+              <div class="hud-stat-card">
+                <span class="hud-stat-val text-green" id="androidInboxCount">0</span>
+                <span class="hud-stat-lbl">📥 In Inbox</span>
+              </div>
+              <div class="hud-stat-card">
+                <span class="hud-stat-val text-blue" id="androidRemainingCount">0</span>
+                <span class="hud-stat-lbl">⏳ Images Left</span>
+              </div>
+              <div class="hud-stat-card">
+                <span class="hud-stat-val text-purple" id="androidPercent">0%</span>
+                <span class="hud-stat-lbl">📊 Progress</span>
+              </div>
+            </div>
+          </div>
+          <div class="scrollable-list android-files-scrollable">
+            <div id="androidFilesLoading" class="android-loading-state" style="display: none;">
+              <span class="btn-spinner" style="display: inline-block;"></span>
+              <p style="margin-top: 8px; font-size: 0.85rem; color: var(--text-muted);">Reading files from Android device...</p>
+            </div>
+            <ul id="androidFilesList" class="file-items"></ul>
+          </div>
+          <div class="android-modal-actions">
+            <span id="androidSelectedCount" class="android-count-label">0 files selected</span>
+            <div class="btn-group">
+              <button id="androidSetTargetBtn" class="btn btn-secondary btn-sm" type="button" title="Set currently open folder as target destination for Mac files">🎯 Set as Send Target</button>
+              <button id="androidSelectAllBtn" class="btn btn-secondary btn-sm" type="button">Select All</button>
+              <button id="androidPullBtn" class="btn btn-primary btn-sm" type="button">📥 Import to Mac Inbox</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Keyboard Shortcuts Modal -->
+    <div id="shortcutsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
+      <div class="modal-card shortcuts-modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">⌨️</span>
+            <h3 id="shortcutsModalTitle">Keyboard Shortcuts</h3>
+          </div>
+          <button id="closeShortcutsModal" class="modal-close-btn" aria-label="Close shortcuts modal">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-subtitle">Quick keys to navigate, transfer, and manage files without touching your mouse.</p>
+
+          <div class="shortcuts-grid">
+            <div class="shortcuts-group">
+              <h4 class="shortcuts-group-title">🧭 General & Navigation</h4>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Open / close shortcuts help</span>
+                <span class="shortcut-keys"><kbd>?</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Close dialog / cancel</span>
+                <span class="shortcut-keys"><kbd>Esc</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Switch to Wi-Fi / Hotspot</span>
+                <span class="shortcut-keys"><kbd>1</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Switch to USB Cable mode</span>
+                <span class="shortcut-keys"><kbd>2</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Show QR Code scanner</span>
+                <span class="shortcut-keys"><kbd>Q</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Toggle Night Shift</span>
+                <span class="shortcut-keys"><kbd>T</kbd></span>
+              </div>
+            </div>
+
+            <div class="shortcuts-group">
+              <h4 class="shortcuts-group-title">📤 Send & Outbox</h4>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Browse / Upload files</span>
+                <span class="shortcut-keys"><kbd>U</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Send selected files</span>
+                <span class="shortcut-keys"><kbd>↵ Enter</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Select / Deselect all</span>
+                <span class="shortcut-keys"><kbd>A</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Refresh file queues</span>
+                <span class="shortcut-keys"><kbd>R</kbd></span>
+              </div>
+            </div>
+
+            <div class="shortcuts-group">
+              <h4 class="shortcuts-group-title">📥 Received & Inbox</h4>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Save / Download selected</span>
+                <span class="shortcut-keys"><kbd>D</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Search received files</span>
+                <span class="shortcut-keys"><kbd>/</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Delete selected files</span>
+                <span class="shortcut-keys"><kbd>Del</kbd></span>
+              </div>
+            </div>
+
+            <div class="shortcuts-group">
+              <h4 class="shortcuts-group-title">🔌 USB Cable Mode</h4>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Push files to Android</span>
+                <span class="shortcut-keys"><kbd>P</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Browse Android storage</span>
+                <span class="shortcut-keys"><kbd>B</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Share to iPhone</span>
+                <span class="shortcut-keys"><kbd>I</kbd></span>
+              </div>
+              <div class="shortcut-row">
+                <span class="shortcut-desc">Rescan USB devices</span>
+                <span class="shortcut-keys"><kbd>S</kbd></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="shortcuts-modal-footer">
+            <span class="shortcuts-tip">💡 Tip: Press <kbd>?</kbd> anytime anywhere to summon this guide.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="container">
+
+      <!-- Navbar / Header -->
+      <header class="header">
+        <div class="header-top">
+          <a href="{{ url_for('home') }}" class="brand-logo">
+            <div class="brand-symbol">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+            </div>
+            <span class="brand-name">FlashDrop</span>
+            <span class="brand-badge">P2P LAN</span>
+          </a>
+
+          <!-- Host IP Pill in Header -->
+          <div class="header-network-pill">
+            <span class="status-indicator idle"></span>
+            <span>Your IP:</span>
+            <code id="localUrl">{{ local_ip }}:{{ app_port }}</code>
+            <button class="header-icon-btn" id="copyUrlBtn" title="Copy IP">📋 Copy</button>
+            <button class="header-icon-btn" id="openQrBtn" title="Show QR Code">📱 QR Code</button>
+          </div>
+
+          <div class="header-actions">
+            <button id="shortcutsBtn" class="header-icon-btn shortcuts-nav-btn" type="button" title="Keyboard Shortcuts (?)">
+              <kbd class="shortcuts-kbd-badge">?</kbd>
+              <span>Shortcuts</span>
+            </button>
+            <button id="themeToggle" class="theme-toggle-btn" title="Toggle Night Shift">
+              <span class="theme-icon">🌙</span>
+              <span class="theme-text">Night Shift</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Transfer Status Monitor (Smart HUD) -->
+      <section class="transfer-hud-card" id="statusSection">
+        <div class="transfer-hud-header">
+          <div class="hud-title-group">
+            <span class="status-indicator idle"></span>
+            <h3 class="hud-title">Transfer Status</h3>
+            <span id="transferBadge" class="status-badge status-idle">Idle</span>
+            <span id="speedBadge" class="speed-badge hidden">⚡ 0 MB/s</span>
+          </div>
+          <div class="hud-meta-group">
+            <span id="transferEta" class="eta-text">ETA: --</span>
+            <button id="cancelTransfer" class="cancel-btn" disabled>Cancel</button>
+          </div>
+        </div>
+
+        <div class="hud-progress-wrapper">
+          <div class="progress hidden">
+            <div id="bar" class="bar"></div>
+          </div>
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span id="progressPercent" class="progress-pct hidden">0%</span>
+            <span id="currentFileName" class="hud-filename" style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;"></span>
+          </div>
+          <div id="movableCircle" class="hidden" style="display:none;"></div>
+        </div>
+
+        <div id="transferDetails" class="transfer-details-wrap">
+          <div class="hud-stats-grid">
+            <div class="hud-stat-item">
+              <span class="stat-label">Progress / Current File</span>
+              <span class="stat-value" id="currentFileSize">0 B / 0 B (0%)</span>
+            </div>
+            <div class="hud-stat-item">
+              <span class="stat-label">Total Transfer Size</span>
+              <span class="stat-value" id="totalFileSize">0 B</span>
+            </div>
+            <div class="hud-stat-item">
+              <span class="stat-label">Files Completed</span>
+              <span class="stat-value" id="filesCompleted">0 / 0</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Workspace Grid (2 Columns: Sender on Left, Receiver/Inbox on Right) -->
+      <main class="workspace-grid">
+        <!-- Left Column: Send & Outbox + Wired USB Internet Sharing -->
+        <div class="workspace-column">
+          <section class="card workspace-column-card upload-card" id="uploadSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📤</span>
+                <h3>Send Files</h3>
+              </div>
+              <span class="counter-badge" id="fileCountBadge">0</span>
+            </div>
+            <p class="card-subtitle">Drop files here to send directly to connected peers over Wi-Fi</p>
+
+            <input type="file" id="fileInput" multiple style="display: none;" />
+
+            <div id="dropzone" class="dropzone">
+              <div class="dropzone-illustration">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+              </div>
+              <p class="dropzone-title">Drag & drop files here or <span class="dropzone-link">browse</span></p>
+              <p class="dropzone-subtext">No file size limit · Secure direct peer-to-peer</p>
+              <div class="dropzone-chips">
+                <span class="dropzone-chip">Photos</span>
+                <span class="dropzone-chip">Videos</span>
+                <span class="dropzone-chip">Documents</span>
+                <span class="dropzone-chip">Archives</span>
+              </div>
+            </div>
+
+            <!-- Outbox Controls Toolbar -->
+            <div class="section-toolbar">
+              <span class="section-toolbar-title">Outbox Queue</span>
+              <div class="btn-group">
+                <button id="selectAllOutbox" class="btn btn-secondary btn-sm">Select All</button>
+                <button id="downloadSelectedOutbox" class="btn btn-secondary btn-sm">📥 Download</button>
+                <button id="deleteSelectedOutbox" class="btn btn-secondary btn-sm">Delete</button>
+                <button id="deleteAllOutbox" class="btn btn-danger-outline btn-sm">Clear All</button>
+                <button id="refreshOutbox" class="btn btn-secondary btn-sm" title="Refresh Outbox">🔄</button>
+              </div>
+            </div>
+
+            <!-- Outbox Files List -->
+            <div class="scrollable-list">
+              <ul id="outboxList" class="file-items"></ul>
+            </div>
+
+            <!-- Send Action Buttons -->
+            <div class="send-action-wrapper" style="display: flex; flex-direction: column; gap: 8px;">
+              <button id="sendFiles" type="button" class="btn btn-success btn-send-main">
+                <span class="btn-text">⚡ Send Selected Files</span>
+                <span class="btn-spinner"></span>
+              </button>
+              <button id="sendDirectToMacBtn" type="button" class="btn btn-primary btn-send-main" style="display: none; background: #2563eb;">
+                <span class="btn-text">📤 Send Directly to Mac (Received Files)</span>
+                <span class="btn-spinner"></span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Wired USB Internet Tethering Card (Phone to Mac) -->
+          <section class="card tether-card" id="tetherSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📶</span>
+                <h3>Wired Phone Internet (USB Tethering)</h3>
+              </div>
+              <span class="status-badge status-disconnected" id="tetherStatusBadge">Not Tethered</span>
+            </div>
+            <p class="card-subtitle">Share your phone's unthrottled 5G/4G cellular data with your Mac over USB cable at full wired speed</p>
+
+            <!-- Device & Network Info Box -->
+            <div class="tether-device-box">
+              <div class="tether-device-row">
+                <div class="tether-dev-left">
+                  <span class="tether-dev-icon" id="tetherDevIcon">📱</span>
+                  <div>
+                    <strong id="tetherDevName">Scanning for USB Phone...</strong>
+                    <div class="tether-dev-sub" id="tetherDevSub">Connect phone via USB with USB Debugging enabled</div>
+                  </div>
+                </div>
+                <button id="refreshTetherBtn" class="btn btn-secondary btn-xs" type="button" title="Refresh USB status">🔄 Check</button>
+              </div>
+
+              <!-- Waiting / Request Active Banner (Appears when user clicks Request) -->
+              <div id="tetherRequestBanner" class="tether-request-banner hidden">
+                <div class="tether-pulse-radar"></div>
+                <div class="tether-banner-content">
+                  <div class="tether-banner-title">📲 Connection Request Sent to Phone!</div>
+                  <div class="tether-banner-desc">Look at your phone screen and tap <strong>"USB Tethering"</strong> to accept and route phone internet to your Mac.</div>
+                  <div class="tether-countdown-line">
+                    <span class="btn-spinner" style="display: inline-block;"></span>
+                    <span id="tetherPollingText">Listening for wired connection from phone...</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Active Wired Connection Dashboard (Appears when tethered) -->
+              <div id="tetherActiveDashboard" class="tether-active-box hidden">
+                <div class="tether-active-header">
+                  <span class="badge-live-pulse">🟢 WIRED 5G ACTIVE</span>
+                  <span class="tether-latency-badge" id="tetherLatencyBadge">⚡ Latency: -- ms</span>
+                </div>
+                <div class="tether-metrics-grid">
+                  <div class="tether-metric-item">
+                    <span class="metric-lbl">Wired Interface</span>
+                    <strong class="metric-val" id="tetherIfaceName">USB Ethernet</strong>
+                  </div>
+                  <div class="tether-metric-item">
+                    <span class="metric-lbl">Mac IP (Wired)</span>
+                    <strong class="metric-val" id="tetherMacIp">--</strong>
+                  </div>
+                  <div class="tether-metric-item">
+                    <span class="metric-lbl">Phone Gateway</span>
+                    <strong class="metric-val" id="tetherGateway">--</strong>
+                  </div>
+                  <div class="tether-metric-item">
+                    <span class="metric-lbl">Internet Speed</span>
+                    <strong class="metric-val text-green" id="tetherSpeedVal">-- Mbps</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tether Action Buttons -->
+            <div class="tether-actions-wrapper">
+              <button id="requestTetherBtn" type="button" class="btn btn-primary btn-tether-main">
+                <span class="btn-text">⚡ Request Phone Internet via USB</span>
+                <span class="btn-spinner"></span>
+              </button>
+              <div class="tether-secondary-btns">
+                <button id="runSpeedTestBtn" type="button" class="btn btn-secondary btn-sm" title="Test download speed and latency">
+                  <span class="btn-text">🚀 Test Wired Internet Speed</span>
+                  <span class="btn-spinner"></span>
+                </button>
+                <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Re-open Tethering settings on phone">
+                  ⚙️ Phone Settings
+                </button>
+              </div>
+            </div>
+
+            <!-- Benefit Chips -->
+            <div class="tether-benefits-bar">
+              <span class="tether-chip">🚀 Full 5G/4G Speed (No Wi-Fi cap)</span>
+              <span class="tether-chip">🔋 Zero Battery Drain (Mac charges phone)</span>
+              <span class="tether-chip">⚡ Ultra-Low Ping (10-20ms)</span>
+            </div>
+          </section>
+        </div>
+
+
+        <!-- Right Column: Peer Connect & Receiver Inbox -->
+        <div class="workspace-column">
+          <!-- Connect Card with Wi-Fi & USB Cable Modes -->
+          <section class="card connect-card" id="connectSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">🔗</span>
+                <h3>Device Connection</h3>
+              </div>
+              <span class="status-badge status-disconnected" id="connectionStatus">Disconnected</span>
+            </div>
+
+            <!-- Mode Switcher Tabs -->
+            <div class="connection-mode-tabs">
+              <button id="modeTabWifi" class="conn-tab active" type="button">
+                <span>📶 Wi-Fi / Hotspot</span>
+              </button>
+              <button id="modeTabUsb" class="conn-tab" type="button">
+                <span>🔌 USB Cable (Direct)</span>
+                <span class="tab-badge-pulse">FAST</span>
+              </button>
+            </div>
+
+            <!-- Tab 1: Wi-Fi / Hotspot Panel -->
+            <div id="wifiModePanel" class="conn-panel active">
+              <p class="card-subtitle">Connect to a receiver device on the same local network</p>
+
+              <div class="connect-form">
+                <label class="input-label" for="peerIp">Receiver IP Address</label>
+                <div class="connect-input-row">
+                  <input id="peerIp" placeholder="e.g. 192.168.1.8" class="ip-input" />
+                  <button id="connectPeer" type="button" class="btn btn-primary" style="flex-shrink: 0; min-width: 120px;">
+                    <span class="btn-text">Connect</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Alternative URLs (Collapsible) -->
+              <div style="margin-top: 14px;">
+                <button id="showAllIps" class="btn btn-secondary btn-sm" style="width: auto;">Show All Network IPs</button>
+                <div id="allIpsBox" class="all-ips-container" style="display:none;"></div>
+                <div id="allUrls" class="url-list" style="display: none;">
+                  <div id="urlList"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: USB Cable Panel (Android & iPhone) -->
+            <div id="usbModePanel" class="conn-panel hidden">
+              <div class="usb-header-row">
+                <p class="card-subtitle" style="margin-bottom: 0;">Connect your mobile device to Mac with a USB cable for direct high-speed transfers</p>
+                <button id="scanUsbDevicesBtn" class="btn btn-secondary btn-sm" type="button" title="Rescan USB ports">
+                  <span class="btn-text">🔄 Rescan</span>
+                  <span class="btn-spinner"></span>
+                </button>
+              </div>
+
+              <!-- USB Device Selection & Controls -->
+              <div id="usbDevicesContainer" class="usb-devices-box">
+                <!-- Populated dynamically via app.js -->
+                <div id="usbEmptyState" class="usb-empty-state">
+                  <div class="usb-empty-icon">🔌</div>
+                  <h4 style="margin: 6px 0 4px; font-size: 0.95rem;">No USB Mobile Device Detected</h4>
+                  <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 10px;">
+                    Plug in your Android or iPhone with a USB cable to begin.
+                  </p>
+                  <button id="scanUsbNowBtn" class="btn btn-primary btn-sm" type="button">🔍 Detect Connected Devices</button>
+                </div>
+              </div>
+
+              <!-- Active USB Actions Section (Shown when device is detected) -->
+              <div id="usbActionsArea" class="usb-actions-area hidden">
+                <!-- Device Picker if multiple -->
+                <div class="usb-picker-row">
+                  <label class="input-label" for="usbDeviceSelect">Selected USB Device</label>
+                  <select id="usbDeviceSelect" class="ip-input usb-select"></select>
+                </div>
+
+                <!-- Android Specific Actions -->
+                <div id="androidActionsBox" class="usb-platform-box hidden">
+                  <div class="usb-target-row">
+                    <label class="input-label" for="androidTargetDir">Target Folder on Android Phone</label>
+                    <input type="text" id="androidTargetDir" value="/sdcard/Download" class="ip-input" placeholder="/sdcard/Download" />
+                    <div class="quick-path-chips" style="margin-top: 6px;">
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard">📱 Internal Storage</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/Download">📁 Downloads</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/DCIM">📷 Photos (DCIM)</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/Pictures">🖼 Pictures</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/Documents">📄 Documents</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/Music">🎵 Music</button>
+                      <button type="button" class="path-chip target-chip" data-dir="/sdcard/Movies">🎬 Movies</button>
+                    </div>
+                  </div>
+
+                  <div class="usb-btn-grid">
+                    <button id="sendToAndroidUsbBtn" class="btn btn-success btn-sm" type="button">
+                      <span class="btn-text">⚡ Push Selected Files to Phone</span>
+                      <span class="btn-spinner"></span>
+                    </button>
+                    <button id="openAndroidFilesBtn" class="btn btn-secondary btn-sm" type="button">
+                      <span>📂 Browse & Import from Phone</span>
+                    </button>
+                    <button id="androidOpenTetheringBtn" class="btn btn-secondary btn-sm" type="button" title="Open USB Tethering switch on your phone screen">
+                      <span class="btn-text">📶 Share Phone Internet (Tethering)</span>
+                      <span class="btn-spinner"></span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- iPhone Specific Actions -->
+                <div id="iosActionsBox" class="usb-platform-box hidden">
+                  <div class="ios-info-card">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
+                      <span style="font-size: 1.2rem;">🍏</span>
+                      <strong id="iosDeviceName">Apple iPhone</strong>
+                      <span class="status-badge status-connected" style="margin-left: auto;">USB Linked</span>
+                    </div>
+                    <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">
+                      Share files directly with this iPhone over USB or via native Apple sharing.
+                    </p>
+                    <div id="iosNetworkPill" class="ios-network-pill hidden">
+                      <span>⚡ High-Speed Direct USB Link:</span>
+                      <code id="iosDirectUrl">http://172.20.10.1:5000</code>
+                      <button id="copyIosUrlBtn" class="btn btn-secondary btn-xs" type="button">📋 Copy</button>
+                      <button id="qrIosUrlBtn" class="btn btn-secondary btn-xs" type="button">📱 QR</button>
+                    </div>
+                  </div>
+
+                  <div class="usb-btn-grid" style="margin-top: 10px;">
+                    <button id="sendToIosUsbBtn" class="btn btn-success btn-sm" type="button">
+                      <span class="btn-text">⚡ Share Selected Files to iPhone</span>
+                      <span class="btn-spinner"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- USB Quick Guide -->
+              <div class="usb-help-tip">
+                <div class="usb-help-row">
+                  <span class="usb-help-badge android">Android</span>
+                  <span>Enable <strong>USB Debugging</strong> (Settings &gt; Developer Options)</span>
+                </div>
+                <div class="usb-help-row">
+                  <span class="usb-help-badge ios">iPhone</span>
+                  <span>Tap <strong>"Trust This Computer"</strong> on iPhone screen (or toggle Personal Hotspot)</span>
+                </div>
+                <div class="usb-help-row">
+                  <span class="usb-help-badge" style="background: #3b82f6;">⚡ Tethering</span>
+                  <span><strong>Wired Internet:</strong> Enable <em>USB Tethering</em> in phone settings to share phone 5G/4G data with Mac over cable at full wired speed!</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+
+          <!-- Receiver Inbox Card -->
+          <section class="card inbox-card" id="inboxSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📥</span>
+                <h3>Received Files</h3>
+              </div>
+              <span class="counter-badge" id="inboxCountBadge">0</span>
+            </div>
+            <p class="card-subtitle">Files received securely from connected peers</p>
+
+            <!-- Search & Actions Toolbar -->
+            <div class="section-toolbar">
+              <input type="text" id="inboxSearch" placeholder="🔍 Search received..." class="inbox-search-input" />
+              <div class="btn-group">
+                <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
+                <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">📥 Save</button>
+                <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete</button>
+                <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Clear All</button>
+                <button id="refreshInbox" class="btn btn-secondary btn-sm" title="Refresh Inbox">🔄</button>
+              </div>
+            </div>
+
+            <!-- Inbox Files List -->
+            <div class="scrollable-list">
+              <ul id="inboxList" class="file-items"></ul>
+            </div>
+
+            <div id="emptyInboxMessage" class="empty-message-box">
+              <div class="empty-icon">📥</div>
+              <p class="empty-title">No files received yet</p>
+              <p class="empty-subtitle">Received files will appear here ready to download</p>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- Modern Minimal Footer -->
+    <footer class="footer">
+      <div class="footer-content">
+        <div class="footer-info">
+          <h3>FlashDrop</h3>
+          <p>High-speed, zero-cloud peer-to-peer file sharing over your local Wi-Fi network.</p>
+        </div>
+        <div class="footer-links">
+          <div class="footer-section">
+            <h4>Product</h4>
+            <a href="{{ url_for('features_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">Features</a>
+            <a href="{{ url_for('get_app_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">Download</a>
+          </div>
+          <div class="footer-section">
+            <h4>Company</h4>
+            <a href="{{ url_for('about_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">About</a>
+            <a href="{{ url_for('contact_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">Contact</a>
+          </div>
+        </div>
+        <div class="footer-socials">
+          <a href="https://github.com/PranavSharma1008" target="_blank" rel="noreferrer" title="GitHub" class="footer-icon-link">
+            <img src="https://cdn.jsdelivr.net/gh/devicons/devicon/icons/github/github-original.svg" alt="GitHub" class="footer-icon" />
+          </a>
+          <a href="https://www.linkedin.com/in/pranavsharma1008" target="_blank" rel="noreferrer" title="LinkedIn" class="footer-icon-link">
+            <img src="https://cdn.jsdelivr.net/gh/devicons/devicon/icons/linkedin/linkedin-original.svg" alt="LinkedIn" class="footer-icon" />
+          </a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>© 2026 FlashDrop. All rights reserved. Made with ❤️ by Pranav Sharma</p>
+      </div>
+    </footer>
+
+    <!-- Floating Shortcuts Pill (? for shortcuts) -->
+    <button id="floatingShortcutsBtn" class="floating-shortcuts-pill" type="button" title="Keyboard Shortcuts (Press ?)">
+      <kbd class="shortcuts-kbd-badge">?</kbd>
+      <span class="shortcuts-pill-text">for shortcuts</span>
+    </button>
+
+    <script src="{{ url_for('static', filename='app.js') }}?v=17" defer></script>
+  </body>
+</html>
+

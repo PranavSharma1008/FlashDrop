@@ -27,6 +27,7 @@ const state = {
   selectedAndroidRemoteFiles: new Set(),
   currentAndroidRemotePath: "/sdcard/Download",
   androidRemoteItems: [],
+  tetherFeatureEnabled: true,
 };
 
 
@@ -2980,6 +2981,73 @@ function updateTetherDeviceDisplay() {
   }
 }
 
+function syncTetherFeatureUI(enabled) {
+  state.tetherFeatureEnabled = Boolean(enabled);
+  const masterToggle = byId("tetherFeatureMasterToggle");
+  const stateBadge = byId("tetherFeatureStateBadge");
+  const bodyContainer = byId("tetherFeatureBodyContainer");
+  const disabledBox = byId("tetherFeatureDisabledBox");
+
+  if (masterToggle && document.activeElement !== masterToggle) {
+    masterToggle.checked = state.tetherFeatureEnabled;
+  }
+
+  if (stateBadge) {
+    if (state.tetherFeatureEnabled) {
+      stateBadge.textContent = "Enabled";
+      stateBadge.className = "status-badge status-connected";
+      stateBadge.style.background = "";
+      stateBadge.style.color = "";
+    } else {
+      stateBadge.textContent = "Disabled";
+      stateBadge.className = "status-badge status-disconnected";
+      stateBadge.style.background = "rgba(100, 116, 139, 0.2)";
+      stateBadge.style.color = "var(--text-muted)";
+    }
+  }
+
+  if (bodyContainer) {
+    if (state.tetherFeatureEnabled) {
+      bodyContainer.classList.remove("hidden");
+    } else {
+      bodyContainer.classList.add("hidden");
+    }
+  }
+
+  if (disabledBox) {
+    if (state.tetherFeatureEnabled) {
+      disabledBox.classList.add("hidden");
+    } else {
+      disabledBox.classList.remove("hidden");
+    }
+  }
+}
+
+async function setTetherFeatureEnabled(enabled) {
+  state.tetherFeatureEnabled = Boolean(enabled);
+  syncTetherFeatureUI(enabled);
+  try {
+    const res = await fetchJSON("/api/usb/tether/feature", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    if (res && res.ok) {
+      if (enabled) {
+        Toast.success("⚡ USB Wired Internet feature turned ON.");
+        await refreshTetheringAndDevices();
+      } else {
+        Toast.info("🔌 USB Wired Internet feature closed. Normal Mac networking restored.");
+        state.isTethered = false;
+        await refreshTetheringAndDevices();
+      }
+    }
+  } catch (err) {
+    console.debug("Failed toggling tether feature:", err);
+    Toast.error("Failed to update feature setting.");
+  }
+}
+
 async function refreshTetheringAndDevices(isManual = false) {
   const refreshBtn = byId("refreshTetherBtn");
   const statusBadge = byId("tetherStatusBadge");
@@ -2998,6 +3066,11 @@ async function refreshTetheringAndDevices(isManual = false) {
   try {
     const res = await fetchJSON("/api/usb/tether/status", {}, 8000);
     if (!res || !res.ok) return;
+
+    // Sync Master USB Ethernet Feature state
+    if (res.feature_enabled !== undefined) {
+      syncTetherFeatureUI(res.feature_enabled);
+    }
 
     // Update detected devices list & counts
     const androidDevs = res.android_devices || [];
@@ -3030,8 +3103,6 @@ async function refreshTetheringAndDevices(isManual = false) {
     // Check tethering status
     const wasTethered = state.isTethered;
     state.isTethered = Boolean(res.is_tethered);
-    const disconnectBtn = byId("disconnectTetherBtn");
-    const quickAppsBar = byId("tetherQuickAppsBar");
 
     // Sync Auto-Connect toggle if present
     const autoConnectToggle = byId("tetherAutoConnectToggle");
@@ -3052,7 +3123,6 @@ async function refreshTetheringAndDevices(isManual = false) {
 
       const act = res.active_interface || {};
       const activeBadge = byId("tetherActiveBadge");
-      const fullAccessNotice = byId("tetherFullAccessNotice");
 
       if (act.mode === "tetherkit") {
         if (activeBadge) activeBadge.textContent = "🟢 WIRED ETHERNET (TETHERKIT)";
@@ -3066,14 +3136,8 @@ async function refreshTetheringAndDevices(isManual = false) {
         if (statusBadge) statusBadge.textContent = "Active (Wired Internet)";
       }
 
-      if (fullAccessNotice) {
-        fullAccessNotice.classList.remove("hidden");
-      }
-
       if (requestBanner) requestBanner.classList.add("hidden");
       if (activeDashboard) activeDashboard.classList.remove("hidden");
-      if (quickAppsBar) quickAppsBar.classList.remove("hidden");
-      if (disconnectBtn) disconnectBtn.classList.remove("hidden");
 
       if (ifaceNameEl) ifaceNameEl.textContent = act.name || act.interface || "USB Ethernet";
       if (macIpEl) macIpEl.textContent = act.ip || "--";
@@ -3083,7 +3147,7 @@ async function refreshTetheringAndDevices(isManual = false) {
       }
 
       if (requestBtn) {
-        requestBtn.className = "btn btn-danger btn-tether-main";
+        requestBtn.className = "btn btn-primary btn-tether-main";
         requestBtn.innerHTML = `<span>🔌 Disconnect Mobile Internet</span><span class="btn-spinner"></span>`;
       }
 
@@ -3095,8 +3159,6 @@ async function refreshTetheringAndDevices(isManual = false) {
         Toast.info("🔌 USB cable unplugged. Normal Mac network settings restored.");
       }
       if (activeDashboard) activeDashboard.classList.add("hidden");
-      if (quickAppsBar) quickAppsBar.classList.add("hidden");
-      if (disconnectBtn) disconnectBtn.classList.add("hidden");
 
       if (state.isRequestingTether) {
         if (statusBadge) {
@@ -3150,9 +3212,7 @@ async function checkTetheringStatus(isManual = false) {
 
 async function disconnectPhoneInternet() {
   const btn = byId("requestTetherBtn");
-  const discBtn = byId("disconnectTetherBtn");
   if (btn) setButtonLoading(btn, true);
-  if (discBtn) setButtonLoading(discBtn, true);
 
   try {
     const res = await fetchJSON("/api/usb/tether/disconnect", { method: "POST" });
@@ -3167,11 +3227,14 @@ async function disconnectPhoneInternet() {
     Toast.error("Failed to disconnect mobile internet.");
   } finally {
     if (btn) setButtonLoading(btn, false);
-    if (discBtn) setButtonLoading(discBtn, false);
   }
 }
 
 async function handleTetherMainButtonClick() {
+  if (!state.tetherFeatureEnabled) {
+    Toast.info("⚡ USB Wired Internet feature is currently closed. Turn the master switch ON first.");
+    return;
+  }
   if (state.isTethered) {
     await disconnectPhoneInternet();
   } else {
@@ -3343,32 +3406,6 @@ async function runTetherSpeedTest() {
   }
 }
 
-async function launchTunnelBrowser(url = "https://www.youtube.com") {
-  const isYoutube = url.includes("youtube");
-  const btn = isYoutube ? byId("openYoutubeTunnelBtn") : byId("openBrowserTunnelBtn");
-  if (btn) setButtonLoading(btn, true);
-
-  Toast.info(`🚀 Launching browser via USB cable to ${isYoutube ? 'YouTube' : 'Web'}...`);
-
-  try {
-    const res = await fetchJSON("/api/usb/tether/launch-browser", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
-    }, 6000);
-
-    if (res && res.ok) {
-      Toast.success(`🎬 Opened ${res.browser || 'browser'} routed directly over USB cable (bypasses Wi-Fi)!`);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
-  } catch (err) {
-    window.open(url, "_blank", "noopener");
-  } finally {
-    if (btn) setButtonLoading(btn, false);
-  }
-}
-
 window.addEventListener("DOMContentLoaded", () => {
 
   configureDropzone();
@@ -3423,49 +3460,6 @@ window.addEventListener("DOMContentLoaded", () => {
     sendBtn.addEventListener("click", sendFiles);
     addButtonClickAnimation(sendBtn);
   }
-
-  // Mobile Device Direct Send to Mac Button
-  const sendDirectToMacBtn = byId("sendDirectToMacBtn");
-  if (sendDirectToMacBtn) {
-    const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    const isClientHost = window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
-    if (isMobileDevice || isClientHost) {
-      sendDirectToMacBtn.style.display = "block";
-    }
-
-    sendDirectToMacBtn.addEventListener("click", async () => {
-      const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
-      if (!selectedItems.length) {
-        Toast.error("Select at least one file from Outbox to send to Mac.");
-        return;
-      }
-      setButtonLoading(sendDirectToMacBtn, true);
-      Toast.info(`📤 Sending ${selectedItems.length} file(s) directly to Mac...`);
-      try {
-        const res = await fetchJSON("/api/transfer-to-inbox", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            file_ids: selectedItems.map((f) => f.file_id),
-          }),
-        });
-        if (res.ok) {
-          playSuccessChime();
-          Toast.success(`🎉 Sent ${selectedItems.length} file(s) directly to Mac Received Files!`);
-          state.selected.clear();
-          renderOutbox();
-          await refreshInbox();
-        } else {
-          Toast.error(`Send failed: ${res.error}`);
-        }
-      } catch (err) {
-        Toast.error(`Send failed: ${err.message}`);
-      } finally {
-        setButtonLoading(sendDirectToMacBtn, false);
-      }
-    });
-  }
-
 
   // Outbox control buttons
   const downloadSelectedOutboxBtn = byId("downloadSelectedOutbox");
@@ -3811,17 +3805,11 @@ window.addEventListener("DOMContentLoaded", () => {
   const requestTetherBtn = byId("requestTetherBtn");
   if (requestTetherBtn) requestTetherBtn.addEventListener("click", handleTetherMainButtonClick);
 
-  const disconnectTetherBtn = byId("disconnectTetherBtn");
-  if (disconnectTetherBtn) disconnectTetherBtn.addEventListener("click", disconnectPhoneInternet);
-
   const runSpeedTestBtn = byId("runSpeedTestBtn");
   if (runSpeedTestBtn) runSpeedTestBtn.addEventListener("click", runTetherSpeedTest);
 
   const refreshTetherBtn = byId("refreshTetherBtn");
   if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => refreshTetheringAndDevices(true));
-
-  const scanUsbQuickBtn = byId("scanUsbQuickBtn");
-  if (scanUsbQuickBtn) scanUsbQuickBtn.addEventListener("click", () => refreshTetheringAndDevices(true));
 
   const tetherTabAndroid = byId("tetherTabAndroid");
   if (tetherTabAndroid) tetherTabAndroid.addEventListener("click", () => switchTetherPlatform("android"));
@@ -3834,15 +3822,19 @@ window.addEventListener("DOMContentLoaded", () => {
     openTetherSettingsDirectBtn.addEventListener("click", openPhoneSettings);
   }
 
-  // Quick App Launchers over USB Tunnel
-  const openYoutubeTunnelBtn = byId("openYoutubeTunnelBtn");
-  if (openYoutubeTunnelBtn) {
-    openYoutubeTunnelBtn.addEventListener("click", () => launchTunnelBrowser("https://www.youtube.com"));
+  // Master USB Ethernet Feature Enable/Disable Toggle
+  const tetherFeatureMasterToggle = byId("tetherFeatureMasterToggle");
+  if (tetherFeatureMasterToggle) {
+    tetherFeatureMasterToggle.addEventListener("change", () => {
+      setTetherFeatureEnabled(tetherFeatureMasterToggle.checked);
+    });
   }
 
-  const openBrowserTunnelBtn = byId("openBrowserTunnelBtn");
-  if (openBrowserTunnelBtn) {
-    openBrowserTunnelBtn.addEventListener("click", () => launchTunnelBrowser("https://www.google.com"));
+  const enableTetherFeatureBtn = byId("enableTetherFeatureBtn");
+  if (enableTetherFeatureBtn) {
+    enableTetherFeatureBtn.addEventListener("click", () => {
+      setTetherFeatureEnabled(true);
+    });
   }
 
   // Tether Guide Accordion Toggle & Copy Command

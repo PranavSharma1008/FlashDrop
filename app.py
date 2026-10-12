@@ -1,5 +1,6 @@
 import atexit
 import json
+import logging
 import os
 import shutil
 import socket
@@ -11,6 +12,8 @@ import urllib.request
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, Response, stream_with_context
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 from p2p.config import APP_HOST, APP_PORT, TMP_DIR, TCP_HOST, TCP_PORT, INBOX_DIR
 from p2p.exporter import create_pdf_document, create_zip_archive
@@ -777,6 +780,17 @@ def usb_tether_auto_connect():
         usb_manager.set_auto_connect(enabled)
         return jsonify({"ok": True, "auto_connect": enabled})
     return jsonify({"ok": True, "auto_connect": usb_manager.get_auto_connect()})
+
+
+@app.route("/api/usb/tether/feature", methods=["GET", "POST"])
+def usb_tether_feature():
+    """Gets or sets whether the USB Wired Internet (Ethernet) feature is enabled."""
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        enabled = bool(data.get("enabled", True))
+        usb_manager.set_feature_enabled(enabled)
+        return jsonify({"ok": True, "feature_enabled": enabled})
+    return jsonify({"ok": True, "feature_enabled": usb_manager.get_feature_enabled()})
 
 
 @app.post("/api/usb/tether/launch-browser")

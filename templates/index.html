@@ -402,10 +402,6 @@
                 <span class="btn-text">⚡ Send Selected Files</span>
                 <span class="btn-spinner"></span>
               </button>
-              <button id="sendDirectToMacBtn" type="button" class="btn btn-primary btn-send-main" style="display: none; background: #2563eb;">
-                <span class="btn-text">📤 Send Directly to Mac (Received Files)</span>
-                <span class="btn-spinner"></span>
-              </button>
             </div>
           </section>
 
@@ -418,149 +414,158 @@
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span class="status-badge status-disconnected" id="tetherStatusBadge">Not Tethered</span>
-                <button id="refreshTetherBtn" class="btn btn-secondary btn-sm tether-refresh-btn" type="button" title="Refresh USB phone detection and tethering state">
-                  <span class="btn-icon">🔄</span>
-                  <span class="btn-text">Refresh Phone</span>
+                <button id="refreshTetherBtn" class="btn btn-secondary btn-sm tether-refresh-btn" type="button" title="Scan and refresh USB phone detection and tethering state">
+                  <span class="btn-icon">🔍</span>
+                  <span class="btn-text">Scan & Refresh</span>
                   <span class="btn-spinner"></span>
                 </button>
               </div>
             </div>
             <p class="card-subtitle">Share your phone's unthrottled 5G/4G cellular data with your Mac over USB cable at full wired speed</p>
 
-            <!-- Phone Platform Selector (Android vs iPhone) -->
-            <div class="tether-platform-tabs">
-              <button id="tetherTabAndroid" class="tether-tab active" type="button" title="Switch to Android USB tethering mode">
-                <span>🤖 Android</span>
-                <span id="androidCountBadge" class="tether-tab-badge">0</span>
-              </button>
-              <button id="tetherTabIos" class="tether-tab" type="button" title="Switch to iPhone USB hotspot mode">
-                <span>🍏 iPhone (iOS)</span>
-                <span id="iosCountBadge" class="tether-tab-badge">0</span>
-              </button>
-            </div>
-
-            <!-- Auto-Connect on Wire Connection Switch -->
-            <div class="tether-autoconnect-bar" style="margin-bottom: 12px; padding: 10px 14px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <span style="font-size: 1.25rem;">⚡</span>
+            <!-- Master USB Ethernet Feature Enable/Disable Switch -->
+            <div class="tether-feature-bar" id="tetherFeatureBar" style="margin-bottom: 14px; padding: 12px 16px; background: var(--panel-hover, rgba(59, 130, 246, 0.08)); border: 1px solid var(--panel-border, rgba(59, 130, 246, 0.25)); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; gap: 14px;">
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <span style="font-size: 1.4rem;">⚡</span>
                 <div>
-                  <strong style="font-size: 0.88rem; color: #f4f4f5; display: block;">Auto-Connect on USB Wire Connection</strong>
-                  <span style="font-size: 0.76rem; color: #a1a1aa;">Route full internet to Mac immediately when USB cable is plugged in</span>
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <strong style="font-size: 0.92rem; color: var(--text-main); font-weight: 700;">Wired Ethernet & USB Internet Feature</strong>
+                    <span id="tetherFeatureStateBadge" class="status-badge status-connected" style="font-size: 0.7rem; padding: 2px 7px;">Enabled</span>
+                  </div>
+                  <span style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-top: 2px;">Turn ON to share unthrottled 5G/4G phone internet with Mac over USB. Turn OFF to completely close and disable.</span>
                 </div>
               </div>
-              <label class="switch" style="position: relative; display: inline-block; width: 44px; height: 24px; margin: 0; flex-shrink: 0;">
-                <input type="checkbox" id="tetherAutoConnectToggle" checked>
+              <label class="switch" style="position: relative; display: inline-block; width: 48px; height: 26px; margin: 0; flex-shrink: 0;" title="Toggle USB Ethernet Feature ON or OFF">
+                <input type="checkbox" id="tetherFeatureMasterToggle" checked>
                 <span class="slider"></span>
               </label>
             </div>
 
-            <!-- Device & Network Info Box -->
-            <div class="tether-device-box">
-              <div class="tether-device-row">
-                <div class="tether-dev-left">
-                  <span class="tether-dev-icon" id="tetherDevIcon">📱</span>
-                  <div>
-                    <strong id="tetherDevName">Scanning for Connected Phone...</strong>
-                    <div class="tether-dev-sub" id="tetherDevSub">Plug in Android or iPhone with USB cable</div>
-                  </div>
-                </div>
-                <button id="scanUsbQuickBtn" class="btn btn-secondary btn-xs" type="button" title="Quick USB Scan">🔍 Scan</button>
-              </div>
-
-              <!-- Waiting / Request Active Banner (Android) -->
-              <div id="tetherRequestBanner" class="tether-request-banner hidden">
-                <div class="tether-pulse-radar"></div>
-                <div class="tether-banner-content">
-                  <div class="tether-banner-title">📲 Connection Request Sent to Android!</div>
-                  <div class="tether-banner-desc">We woke up your phone screen and opened Settings. Look at your phone and tap <strong>"USB Tethering"</strong> switch to ON.</div>
-                  <div class="tether-countdown-line">
-                    <span class="btn-spinner" style="display: inline-block;"></span>
-                    <span id="tetherPollingText">Listening for wired connection from phone...</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- iPhone Personal Hotspot Setup Guide (iOS) -->
-              <div id="tetherIosGuideBox" class="tether-ios-guide hidden">
-                <div class="tether-guide-header">
-                  <span>🍏 iPhone USB Hotspot Setup (3 Quick Steps)</span>
-                </div>
-                <div class="tether-step-list">
-                  <div class="tether-step-item">
-                    <span class="tether-step-num">1</span>
-                    <span>Plug iPhone into Mac using a Lightning or USB-C cable. Tap <strong>"Trust This Computer"</strong> on iPhone if prompted.</span>
-                  </div>
-                  <div class="tether-step-item">
-                    <span class="tether-step-num">2</span>
-                    <span>On your iPhone, go to <strong>Settings ➔ Personal Hotspot</strong>.</span>
-                  </div>
-                  <div class="tether-step-item">
-                    <span class="tether-step-num">3</span>
-                    <span>Turn <strong>ON</strong> <strong>"Allow Others to Join"</strong> and select <strong>"USB Only"</strong> (or Wi-Fi & USB).</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Active Wired Connection Dashboard (Appears when tethered) -->
-              <div id="tetherActiveDashboard" class="tether-active-box hidden">
-                <div class="tether-active-header">
-                  <span class="badge-live-pulse" id="tetherActiveBadge">🟢 WIRED 5G ACTIVE</span>
-                  <span class="tether-latency-badge" id="tetherLatencyBadge">⚡ Latency: -- ms</span>
-                </div>
-                <div class="tether-metrics-grid">
-                  <div class="tether-metric-item">
-                    <span class="metric-lbl">Wired Interface</span>
-                    <strong class="metric-val" id="tetherIfaceName">USB Ethernet</strong>
-                  </div>
-                  <div class="tether-metric-item">
-                    <span class="metric-lbl">Mac IP (Wired)</span>
-                    <strong class="metric-val" id="tetherMacIp">--</strong>
-                  </div>
-                  <div class="tether-metric-item">
-                    <span class="metric-lbl">Phone Gateway</span>
-                    <strong class="metric-val" id="tetherGateway">--</strong>
-                  </div>
-                  <div class="tether-metric-item">
-                    <span class="metric-lbl">Internet Speed</span>
-                    <strong class="metric-val text-green" id="tetherSpeedVal">-- Mbps</strong>
-                  </div>
-                </div>
-
-                <!-- Full Mac Internet Active Notice -->
-                <div id="tetherFullAccessNotice" class="tether-full-access-notice" style="margin-top: 12px; padding: 10px 14px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; font-size: 0.82rem; color: #34d399; line-height: 1.45;">
-                  <span>⚡ <strong>Full Mac Internet Active:</strong> All apps, browsers (Safari, Chrome, Brave, Firefox), YouTube, terminal, and streaming now have direct internet access through your phone's USB wire.</span>
-                </div>
-
-                <!-- Quick App Launchers when Connected -->
-                <div id="tetherQuickAppsBar" class="tether-quick-apps hidden" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                  <span style="font-size: 0.8rem; color: #a1a1aa;">🚀 Quick Launch:</span>
-                  <div style="display: flex; gap: 8px;">
-                    <button id="openYoutubeTunnelBtn" type="button" class="btn btn-secondary btn-xs" style="display: inline-flex; align-items: center; gap: 5px; color: #f43f5e; font-weight: 600; cursor: pointer;">
-                      <span>▶️</span> YouTube
-                    </button>
-                    <button id="openBrowserTunnelBtn" type="button" class="btn btn-secondary btn-xs" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
-                      <span>🌐</span> Browser
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Live Speed Test Result Card (Always visible on test) -->
-              <div id="tetherSpeedResultBox" class="tether-speed-box hidden">
-                <div class="tether-speed-info">
-                  <span style="font-size: 1.4rem;">🚀</span>
-                  <div class="tether-speed-stat">
-                    <span class="stat-label">Download Speed</span>
-                    <strong class="stat-val text-green" id="speedResultVal">-- Mbps</strong>
-                  </div>
-                  <div class="tether-speed-stat">
-                    <span class="stat-label">Ping Latency</span>
-                    <strong class="stat-val" id="speedResultPing">-- ms</strong>
-                  </div>
-                </div>
-                <span class="status-badge status-connected" style="font-size: 0.72rem;" id="speedResultInterface">Live Test</span>
-              </div>
+            <!-- Feature Disabled Placeholder (Visible when Feature is OFF) -->
+            <div id="tetherFeatureDisabledBox" class="hidden" style="padding: 28px 20px; text-align: center; background: var(--bg-base, rgba(0,0,0,0.02)); border: 1px dashed var(--panel-border, rgba(0,0,0,0.15)); border-radius: 12px; margin-bottom: 14px;">
+              <span style="font-size: 2.2rem; display: block; margin-bottom: 8px;">🔌</span>
+              <strong style="font-size: 1rem; color: var(--text-main); display: block; margin-bottom: 4px;">USB Ethernet Feature is Closed</strong>
+              <p style="font-size: 0.82rem; color: var(--text-muted); max-width: 440px; margin: 0 auto 14px auto; line-height: 1.5;">Wired internet sharing is completely turned off. Normal Mac network settings are active. Turn the switch above ON whenever you want wired USB internet from your phone.</p>
+              <button id="enableTetherFeatureBtn" type="button" class="btn btn-primary btn-sm">⚡ Turn Feature ON</button>
             </div>
+
+            <!-- Tether Body Container (Hidden when Feature is OFF) -->
+            <div id="tetherFeatureBodyContainer">
+              <!-- Phone Platform Selector (Android vs iPhone) -->
+              <div class="tether-platform-tabs">
+                <button id="tetherTabAndroid" class="tether-tab active" type="button" title="Switch to Android USB tethering mode">
+                  <span>🤖 Android</span>
+                  <span id="androidCountBadge" class="tether-tab-badge">0</span>
+                </button>
+                <button id="tetherTabIos" class="tether-tab" type="button" title="Switch to iPhone USB hotspot mode">
+                  <span>🍏 iPhone (iOS)</span>
+                  <span id="iosCountBadge" class="tether-tab-badge">0</span>
+                </button>
+              </div>
+
+              <!-- Auto-Connect on Wire Connection Switch -->
+              <div class="tether-autoconnect-bar" style="margin-bottom: 12px; padding: 10px 14px; background: var(--panel-hover, rgba(59, 130, 246, 0.08)); border: 1px solid var(--panel-border, rgba(59, 130, 246, 0.2)); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <span style="font-size: 1.25rem;">⚡</span>
+                  <div>
+                    <strong style="font-size: 0.88rem; color: var(--text-main); font-weight: 600; display: block;">Auto-Connect on Cable Plug-in</strong>
+                    <span style="font-size: 0.76rem; color: var(--text-muted);">Route full phone internet to Mac immediately when USB cable is connected</span>
+                  </div>
+                </div>
+                <label class="switch" style="position: relative; display: inline-block; width: 44px; height: 24px; margin: 0; flex-shrink: 0;">
+                  <input type="checkbox" id="tetherAutoConnectToggle" checked>
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <!-- Device & Network Info Box -->
+              <div class="tether-device-box">
+                <div class="tether-device-row">
+                  <div class="tether-dev-left">
+                    <span class="tether-dev-icon" id="tetherDevIcon">📱</span>
+                    <div>
+                      <strong id="tetherDevName">Scanning for Connected Phone...</strong>
+                      <div class="tether-dev-sub" id="tetherDevSub">Plug in Android or iPhone with USB cable</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Waiting / Request Active Banner (Android) -->
+                <div id="tetherRequestBanner" class="tether-request-banner hidden">
+                  <div class="tether-pulse-radar"></div>
+                  <div class="tether-banner-content">
+                    <div class="tether-banner-title">📲 Connection Request Sent to Android!</div>
+                    <div class="tether-banner-desc">We woke up your phone screen and opened Settings. Look at your phone and tap <strong>"USB Tethering"</strong> switch to ON.</div>
+                    <div class="tether-countdown-line">
+                      <span class="btn-spinner" style="display: inline-block;"></span>
+                      <span id="tetherPollingText">Listening for wired connection from phone...</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- iPhone Personal Hotspot Setup Guide (iOS) -->
+                <div id="tetherIosGuideBox" class="tether-ios-guide hidden">
+                  <div class="tether-guide-header">
+                    <span>🍏 iPhone USB Hotspot Setup (3 Quick Steps)</span>
+                  </div>
+                  <div class="tether-step-list">
+                    <div class="tether-step-item">
+                      <span class="tether-step-num">1</span>
+                      <span>Plug iPhone into Mac using a Lightning or USB-C cable. Tap <strong>"Trust This Computer"</strong> on iPhone if prompted.</span>
+                    </div>
+                    <div class="tether-step-item">
+                      <span class="tether-step-num">2</span>
+                      <span>On your iPhone, go to <strong>Settings ➔ Personal Hotspot</strong>.</span>
+                    </div>
+                    <div class="tether-step-item">
+                      <span class="tether-step-num">3</span>
+                      <span>Turn <strong>ON</strong> <strong>"Allow Others to Join"</strong> and select <strong>"USB Only"</strong> (or Wi-Fi & USB).</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Active Wired Connection Dashboard (Appears when tethered) -->
+                <div id="tetherActiveDashboard" class="tether-active-box hidden">
+                  <div class="tether-active-header">
+                    <span class="badge-live-pulse" id="tetherActiveBadge">🟢 WIRED 5G ACTIVE</span>
+                    <span class="tether-latency-badge" id="tetherLatencyBadge">⚡ Latency: -- ms</span>
+                  </div>
+                  <div class="tether-metrics-grid">
+                    <div class="tether-metric-item">
+                      <span class="metric-lbl">Wired Interface</span>
+                      <strong class="metric-val" id="tetherIfaceName">USB Ethernet</strong>
+                    </div>
+                    <div class="tether-metric-item">
+                      <span class="metric-lbl">Mac IP (Wired)</span>
+                      <strong class="metric-val" id="tetherMacIp">--</strong>
+                    </div>
+                    <div class="tether-metric-item">
+                      <span class="metric-lbl">Phone Gateway</span>
+                      <strong class="metric-val" id="tetherGateway">--</strong>
+                    </div>
+                    <div class="tether-metric-item">
+                      <span class="metric-lbl">Internet Speed</span>
+                      <strong class="metric-val text-green" id="tetherSpeedVal">-- Mbps</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Live Speed Test Result Card (Always visible on test) -->
+                <div id="tetherSpeedResultBox" class="tether-speed-box hidden">
+                  <div class="tether-speed-info">
+                    <span style="font-size: 1.4rem;">🚀</span>
+                    <div class="tether-speed-stat">
+                      <span class="stat-label">Download Speed</span>
+                      <strong class="stat-val text-green" id="speedResultVal">-- Mbps</strong>
+                    </div>
+                    <div class="tether-speed-stat">
+                      <span class="stat-label">Ping Latency</span>
+                      <strong class="stat-val" id="speedResultPing">-- ms</strong>
+                    </div>
+                  </div>
+                  <span class="status-badge status-connected" style="font-size: 0.72rem;" id="speedResultInterface">Live Test</span>
+                </div>
+              </div>
 
             <!-- Tether Action Buttons -->
             <div class="tether-actions-wrapper">
@@ -572,9 +577,6 @@
                 <button id="runSpeedTestBtn" type="button" class="btn btn-secondary btn-sm" title="Test live download speed and latency">
                   <span class="btn-text">🚀 Test Speed</span>
                   <span class="btn-spinner"></span>
-                </button>
-                <button id="disconnectTetherBtn" type="button" class="btn btn-secondary btn-sm hidden" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" title="Disconnect mobile internet and restore standard Mac networking">
-                  🔌 Disconnect
                 </button>
                 <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Open Tethering settings">
                   ⚙️ Settings
@@ -603,7 +605,7 @@
                 <div style="display: grid; gap: 8px;">
                   <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
                     <strong style="color: #38bdf8;">1. Direct USB Browser Tunnel (Active in FlashDrop):</strong>
-                    <div>Use the <strong>"▶️ YouTube"</strong> or <strong>"🌐 Browser"</strong> buttons above to launch Brave/Chrome routed directly over the USB cable. Works even with Wi-Fi completely OFF!</div>
+                    <div>FlashDrop routes all web traffic directly through your phone over the USB cable with ultra-low latency. Works seamlessly even with Wi-Fi completely OFF!</div>
                   </div>
                   <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
                     <strong style="color: #a78bfa;">2. TetherKit Driver (For System-wide Wired Internet):</strong>
@@ -621,6 +623,7 @@
                 </div>
               </div>
             </div>
+            </div> <!-- End of #tetherFeatureBodyContainer -->
           </section>
         </div>
 
@@ -721,11 +724,11 @@
                   </div>
 
                   <div class="usb-btn-grid">
-                    <button id="sendToAndroidUsbBtn" class="btn btn-success btn-sm" type="button">
+                    <button id="sendToAndroidUsbBtn" class="btn btn-success btn-usb-action" type="button">
                       <span class="btn-text">⚡ Push Selected Files to Phone</span>
                       <span class="btn-spinner"></span>
                     </button>
-                    <button id="openAndroidFilesBtn" class="btn btn-secondary btn-sm" type="button">
+                    <button id="openAndroidFilesBtn" class="btn btn-secondary btn-usb-action" type="button">
                       <span>📂 Browse & Import from Phone</span>
                     </button>
                   </div>
@@ -751,7 +754,7 @@
                   </div>
 
                   <div class="usb-btn-grid" style="margin-top: 10px;">
-                    <button id="sendToIosUsbBtn" class="btn btn-success btn-sm" type="button">
+                    <button id="sendToIosUsbBtn" class="btn btn-success btn-usb-action" type="button">
                       <span class="btn-text">⚡ Share Selected Files to iPhone</span>
                       <span class="btn-spinner"></span>
                     </button>

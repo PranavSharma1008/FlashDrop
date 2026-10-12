@@ -489,7 +489,7 @@
               <!-- Active Wired Connection Dashboard (Appears when tethered) -->
               <div id="tetherActiveDashboard" class="tether-active-box hidden">
                 <div class="tether-active-header">
-                  <span class="badge-live-pulse">🟢 WIRED 5G ACTIVE</span>
+                  <span class="badge-live-pulse" id="tetherActiveBadge">🟢 WIRED 5G ACTIVE</span>
                   <span class="tether-latency-badge" id="tetherLatencyBadge">⚡ Latency: -- ms</span>
                 </div>
                 <div class="tether-metrics-grid">
@@ -508,6 +508,24 @@
                   <div class="tether-metric-item">
                     <span class="metric-lbl">Internet Speed</span>
                     <strong class="metric-val text-green" id="tetherSpeedVal">-- Mbps</strong>
+                  </div>
+                </div>
+
+                <!-- Wi-Fi Off Browser Notice -->
+                <div id="tetherWifiOffNotice" class="tether-wifi-off-notice hidden" style="margin-top: 12px; padding: 10px 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; font-size: 0.8rem; color: #fbbf24; line-height: 1.45;">
+                  <span>⚡ <strong>Wi-Fi is OFF:</strong> macOS blocks default browser tabs when all network cards are down. Click <strong>"▶️ YouTube"</strong> below to open Brave/Chrome routed directly over the USB cable!</span>
+                </div>
+
+                <!-- Quick App Launchers when Connected -->
+                <div id="tetherQuickAppsBar" class="tether-quick-apps hidden" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                  <span style="font-size: 0.8rem; color: #a1a1aa;">🚀 Open via USB Cable:</span>
+                  <div style="display: flex; gap: 8px;">
+                    <button id="openYoutubeTunnelBtn" type="button" class="btn btn-secondary btn-xs" style="display: inline-flex; align-items: center; gap: 5px; color: #f43f5e; font-weight: 600; cursor: pointer;">
+                      <span>▶️</span> YouTube
+                    </button>
+                    <button id="openBrowserTunnelBtn" type="button" class="btn btn-secondary btn-xs" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer;">
+                      <span>🌐</span> Browser
+                    </button>
                   </div>
                 </div>
               </div>
@@ -532,16 +550,19 @@
             <!-- Tether Action Buttons -->
             <div class="tether-actions-wrapper">
               <button id="requestTetherBtn" type="button" class="btn btn-primary btn-tether-main">
-                <span class="btn-text">⚡ Request Android Internet via USB</span>
+                <span class="btn-text">⚡ Connect Mobile Internet (USB)</span>
                 <span class="btn-spinner"></span>
               </button>
               <div class="tether-secondary-btns">
                 <button id="runSpeedTestBtn" type="button" class="btn btn-secondary btn-sm" title="Test live download speed and latency">
-                  <span class="btn-text">🚀 Test Internet Speed</span>
+                  <span class="btn-text">🚀 Test Speed</span>
                   <span class="btn-spinner"></span>
                 </button>
+                <button id="disconnectTetherBtn" type="button" class="btn btn-secondary btn-sm hidden" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.3);" title="Disconnect mobile internet and restore standard Mac networking">
+                  🔌 Disconnect
+                </button>
                 <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Open Tethering settings">
-                  ⚙️ Phone Settings
+                  ⚙️ Settings
                 </button>
               </div>
             </div>
@@ -552,6 +573,38 @@
               <span class="tether-chip">🔋 Zero Battery Drain (Mac charges phone)</span>
               <span class="tether-chip">⚡ Ultra-Low Ping (10-20ms)</span>
               <span class="tether-chip">📱 Works on Android & iPhone</span>
+            </div>
+
+            <!-- Android USB Tethering on macOS Guide Box -->
+            <div id="tetherMacInfoCard" class="tether-guide-card" style="margin-top: 14px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 12px 14px; font-size: 0.8rem;">
+              <div style="display: flex; align-items: center; justify-content: space-between; cursor: pointer;" id="tetherGuideToggle">
+                <strong style="color: #cbd5e1; display: flex; align-items: center; gap: 6px;">
+                  <span>💡</span> Why does Android USB Tethering require this on Mac?
+                </strong>
+                <span style="font-size: 0.75rem; color: #818cf8;" id="tetherGuideToggleArrow">▼ Show Details</span>
+              </div>
+              <div id="tetherGuideBody" class="hidden" style="margin-top: 10px; color: #94a3b8; line-height: 1.5; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px;">
+                <p style="margin: 0 0 8px 0;">Unlike Windows/Linux or iPhones, <strong>macOS has never included an RNDIS driver</strong> for Android USB tethering. When Wi-Fi is turned off, Mac has no default network card unless configured:</p>
+                <div style="display: grid; gap: 8px;">
+                  <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
+                    <strong style="color: #38bdf8;">1. Direct USB Browser Tunnel (Active in FlashDrop):</strong>
+                    <div>Use the <strong>"▶️ YouTube"</strong> or <strong>"🌐 Browser"</strong> buttons above to launch Brave/Chrome routed directly over the USB cable. Works even with Wi-Fi completely OFF!</div>
+                  </div>
+                  <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
+                    <strong style="color: #a78bfa;">2. TetherKit Driver (For System-wide Wired Internet):</strong>
+                    <div>Modern open-source driver for Apple Silicon & Intel macOS. Makes Android act like a real USB Ethernet cable for all apps:
+                      <div style="margin-top: 4px; display: flex; align-items: center; gap: 6px;">
+                        <code style="background: #0f172a; padding: 3px 8px; border-radius: 4px; color: #38bdf8; font-size: 0.75rem;">brew install XiaoMiku01/tap/tetherkit</code>
+                        <button id="copyTetherkitCmdBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 2px 6px;">📋 Copy</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
+                    <strong style="color: #34d399;">3. Phone Wi-Fi Hotspot (Instant Zero-Setup):</strong>
+                    <div>Turn on Hotspot on Android phone and connect Mac Wi-Fi for full unthrottled 5G speed immediately without installing any drivers.</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         </div>
@@ -660,10 +713,6 @@
                     <button id="openAndroidFilesBtn" class="btn btn-secondary btn-sm" type="button">
                       <span>📂 Browse & Import from Phone</span>
                     </button>
-                    <button id="androidOpenTetheringBtn" class="btn btn-secondary btn-sm" type="button" title="Open USB Tethering switch on your phone screen">
-                      <span class="btn-text">📶 Share Phone Internet (Tethering)</span>
-                      <span class="btn-spinner"></span>
-                    </button>
                   </div>
                 </div>
 
@@ -704,10 +753,6 @@
                 <div class="usb-help-row">
                   <span class="usb-help-badge ios">iPhone</span>
                   <span>Tap <strong>"Trust This Computer"</strong> on iPhone screen (or toggle Personal Hotspot)</span>
-                </div>
-                <div class="usb-help-row">
-                  <span class="usb-help-badge" style="background: #3b82f6;">⚡ Tethering</span>
-                  <span><strong>Wired Internet:</strong> Enable <em>USB Tethering</em> in phone settings to share phone 5G/4G data with Mac over cable at full wired speed!</span>
                 </div>
               </div>
             </div>

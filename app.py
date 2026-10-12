@@ -68,10 +68,14 @@ def home():
 
 @app.get("/api/local-info")
 def local_info():
+    ip = get_local_ip()
+    is_offline = (ip == "127.0.0.1")
     return jsonify(
         {
-            "ip": get_local_ip(),
+            "ip": ip,
             "all_ips": get_all_local_ips(),
+            "is_offline": is_offline,
+            "mode_label": "Wired USB / Localhost Mode" if is_offline else f"Wi-Fi LAN ({ip})",
             "app_port": APP_PORT,
             "tcp_port": TCP_PORT,
             "settings": transfer_manager.get_settings(),
@@ -743,6 +747,13 @@ def usb_tether_request():
     return jsonify(res)
 
 
+@app.post("/api/usb/tether/disconnect")
+def usb_tether_disconnect():
+    """Disconnects wired USB mobile internet and restores default macOS network settings."""
+    res = usb_manager.disconnect_usb_internet()
+    return jsonify(res)
+
+
 @app.get("/api/usb/tether/status")
 def usb_tether_status():
     """Returns the current wired USB internet connection status and active interfaces."""
@@ -754,6 +765,22 @@ def usb_tether_status():
 def usb_tether_speedtest():
     """Measures live download throughput and latency over the current internet connection."""
     res = usb_manager.run_speed_test()
+    return jsonify(res)
+
+
+@app.post("/api/usb/tether/launch-browser")
+def usb_tether_launch_browser():
+    """Launches local browser (Brave/Chrome) routed directly through USB proxy tunnel."""
+    data = request.get_json(silent=True) or {}
+    url = str(data.get("url", "https://www.youtube.com")).strip()
+    res = usb_manager.launch_proxied_browser(url)
+    return jsonify(res)
+
+
+@app.get("/api/usb/tether/tetherkit")
+def usb_tetherkit_info():
+    """Returns TetherKit driver installation status and instructions."""
+    res = usb_manager.check_tetherkit_status()
     return jsonify(res)
 
 

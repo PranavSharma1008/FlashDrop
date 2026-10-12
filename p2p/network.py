@@ -27,6 +27,7 @@ def get_local_ip() -> str:
     # Method 1: Connect to external host to get local IP
     try:
         probe_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe_socket.settimeout(0.3)
         probe_socket.connect(("8.8.8.8", 80))
         ip = probe_socket.getsockname()[0]
         probe_socket.close()
@@ -44,33 +45,14 @@ def get_local_ip() -> str:
 
 
 def get_all_local_ips() -> list[str]:
-    """Get all local IP addresses."""
+    """Get all local IP addresses safely and quickly without DNS blocking."""
     ips = []
-    try:
-        hostname = socket.gethostname()
-        addresses = socket.getaddrinfo(hostname, None)
-        for addr in addresses:
-            ip = addr[4][0]
-            if _is_valid_ipv4(ip) and ip not in ips:
-                ips.append(ip)
-    except OSError:
-        pass
     
-    try:
-        probe_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe_socket.connect(("8.8.8.8", 80))
-        ip = probe_socket.getsockname()[0]
-        probe_socket.close()
-        if _is_valid_ipv4(ip) and ip not in ips:
-            ips.append(ip)
-    except OSError:
-        pass
-
-    # Method 3: Scan active network interfaces via ifconfig (crucial for USB tethering / iPhone USB hotspot)
+    # Method 1: Scan active network interfaces via ifconfig (fastest, never blocks on DNS)
     try:
         import subprocess
         import re
-        res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=2, check=False)
+        res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=1, check=False)
         for line in res.stdout.splitlines():
             line = line.strip()
             if line.startswith("inet ") and not line.startswith("inet 127."):
@@ -81,6 +63,20 @@ def get_all_local_ips() -> list[str]:
                         ips.append(cand)
     except Exception:
         pass
-    
+
+    # Method 2: Fast UDP probe if socket is available
+    if not ips:
+        try:
+            probe_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe_socket.settimeout(0.3)
+            probe_socket.connect(("8.8.8.8", 80))
+            ip = probe_socket.getsockname()[0]
+            probe_socket.close()
+            if _is_valid_ipv4(ip) and ip not in ips:
+                ips.append(ip)
+        except OSError:
+            pass
+
     return sorted(ips, key=lambda ip: (_ip_priority(ip), ip))
+
 

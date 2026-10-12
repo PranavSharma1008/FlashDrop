@@ -15,6 +15,40 @@ MAX_RETRIES = 3  # Retry failed chunks
 CONNECTION_TIMEOUT = 10  # seconds
 TRANSFER_TIMEOUT = 300  # 5 minutes - timeout for entire transfer (accounts for large files)
 
+def free_stale_flashdrop_process(port: int) -> None:
+    """If port is occupied by an old FlashDrop/app.py process, terminate it to reclaim the port."""
+    try:
+        import subprocess
+        res = subprocess.run(
+            ["lsof", "-ti", f":{port}"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        pids = [int(p) for p in res.stdout.strip().split() if p.isdigit()]
+        curr_pid = os.getpid()
+        for pid in pids:
+            if pid == curr_pid:
+                continue
+            proc_check = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            cmd = proc_check.stdout.lower()
+            if "app.py" in cmd or "flashdrop" in cmd:
+                try:
+                    os.kill(pid, 15)
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
 def find_free_port(start_port: int, search_range: int = 50) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -32,6 +66,9 @@ DATA_DIR = BASE_DIR / "data"
 OUTBOX_DIR = DATA_DIR / "outbox"
 INBOX_DIR = DATA_DIR / "inbox"
 TMP_DIR = DATA_DIR / "tmp"
+
+free_stale_flashdrop_process(5001)
+free_stale_flashdrop_process(9009)
 
 APP_PORT = int(os.environ.get("APP_PORT", find_free_port(5000)))
 TCP_PORT = int(os.environ.get("TCP_PORT", find_free_port(9009)))

@@ -3,7 +3,9 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -29,6 +31,59 @@ transfer_manager = TransferManager()
 receiver = TCPReceiverServer(TCP_HOST, TCP_PORT, transfer_manager)
 receiver.start()
 usb_manager = USBManager()
+
+
+def graceful_shutdown(signum=None, frame=None):
+    sig_info = f" (signal {signum})" if signum is not None else ""
+    logging.info(f"FlashDrop stopping cleanly{sig_info}...")
+    try:
+        cleanup_temp_files()
+    except Exception:
+        pass
+    try:
+        if receiver:
+            receiver.stop()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+# Register signal handlers for clean terminal termination
+for sig_name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGQUIT"):
+    if hasattr(signal, sig_name):
+        try:
+            signal.signal(getattr(signal, sig_name), graceful_shutdown)
+        except (ValueError, OSError):
+            pass
+
+
+def start_terminal_watchdog():
+    """Detects when controlling terminal window is closed/cut or parent exits."""
+    parent_pid_str = os.environ.get("FLASHDROP_PARENT_PID")
+    parent_pid = int(parent_pid_str) if parent_pid_str and parent_pid_str.isdigit() else None
+    was_terminal = sys.stdin.isatty() if hasattr(sys.stdin, "isatty") else False
+
+    def _watch():
+        while True:
+            time.sleep(1.0)
+            # 1. If explicit parent launcher script was terminated
+            if parent_pid:
+                try:
+                    os.kill(parent_pid, 0)
+                except OSError:
+                    logging.info("Parent launcher closed. Shutting down FlashDrop...")
+                    graceful_shutdown()
+
+            # 2. If launched from an interactive terminal and terminal was closed (orphaned to PID 1)
+            if was_terminal and os.getppid() == 1:
+                logging.info("Controlling terminal closed. Shutting down FlashDrop...")
+                graceful_shutdown()
+
+    w_thread = threading.Thread(target=_watch, daemon=True, name="TerminalWatchdog")
+    w_thread.start()
+
+
+start_terminal_watchdog()
 
 
 # Cleanup any leftover temp files on startup

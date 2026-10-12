@@ -18,20 +18,37 @@ class TCPReceiverServer:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
+    def stop(self) -> None:
+        sock = self._sock
+        self._sock = None
+        if sock:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
     def _run(self) -> None:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.bind((self.host, self.port))
-            server.listen(8)
-            self._sock = server
-            while True:
-                conn, addr = server.accept()
-                thread = threading.Thread(
-                    target=self._handle_client,
-                    args=(conn, addr[0]),
-                    daemon=True,
-                )
-                thread.start()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind((self.host, self.port))
+                server.listen(8)
+                self._sock = server
+                while self._sock:
+                    try:
+                        conn, addr = server.accept()
+                    except (OSError, socket.error):
+                        break
+                    thread = threading.Thread(
+                        target=self._handle_client,
+                        args=(conn, addr[0]),
+                        daemon=True,
+                    )
+                    thread.start()
+        except Exception:
+            pass
+        finally:
+            self._sock = None
 
     def _handle_client(self, conn: socket.socket, peer_ip: str) -> None:
         with conn:

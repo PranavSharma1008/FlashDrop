@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+
+# Move to the folder containing this script
+cd "$(dirname "$0")" || exit 1
+
+# Check virtual environment
+if [ -f ".venv/bin/python" ]; then
+    PYTHON_BIN=".venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+else
+    echo "Python environment missing. Please run setup first."
+    exit 1
+fi
+
+# Clean up any leftover stale FlashDrop processes on ports 5001 or 9009
+for port in 5001 9009; do
+    pids=$(lsof -ti :$port 2>/dev/null)
+    if [ -n "$pids" ]; then
+        for p in $pids; do
+            pcmd=$(ps -p "$p" -o command= 2>/dev/null)
+            if [[ "$pcmd" =~ "app.py" ]] || [[ "$pcmd" =~ "flashdrop" ]]; then
+                kill -9 "$p" 2>/dev/null
+            fi
+        done
+    fi
+done
+
+# Cleanup function when script exits or terminal is closed
+cleanup() {
+    trap - EXIT HUP INT TERM QUIT ABRT
+    echo ""
+    echo "[FlashDrop] Terminal closed or stopped. Releasing ports and cleaning up..."
+    if [ -n "$PY_PID" ] && kill -0 "$PY_PID" 2>/dev/null; then
+        kill -TERM "$PY_PID" 2>/dev/null
+        for i in 1 2 3 4 5; do
+            if ! kill -0 "$PY_PID" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+        if kill -0 "$PY_PID" 2>/dev/null; then
+            kill -9 "$PY_PID" 2>/dev/null
+        fi
+        wait "$PY_PID" 2>/dev/null
+    fi
+
+    # Ensure ports are completely freed
+    for port in 5001 9009; do
+        pids=$(lsof -ti :$port 2>/dev/null)
+        if [ -n "$pids" ]; then
+            for p in $pids; do
+                pcmd=$(ps -p "$p" -o command= 2>/dev/null)
+                if [[ "$pcmd" =~ "app.py" ]] || [[ "$pcmd" =~ "flashdrop" ]]; then
+                    kill -9 "$p" 2>/dev/null
+                fi
+            done
+        fi
+    done
+    exit 0
+}
+
+# Trap terminal hangup, exit, and interrupt signals
+trap cleanup EXIT HUP INT TERM QUIT ABRT
+
+export FLASHDROP_PARENT_PID=$$
+export FLASHDROP_TERMINAL=1
+
+# Start FlashDrop in the background and wait on PID
+"$PYTHON_BIN" app.py &
+PY_PID=$!
+
+wait "$PY_PID"

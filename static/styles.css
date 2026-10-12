@@ -1329,6 +1329,21 @@ code, kbd, samp, pre {
   to { transform: translateX(0); }
 }
 
+.toast-icon {
+  font-size: 1.15rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.toast-message {
+  flex: 1;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 /* ==========================================================================
    Footer
    ========================================================================== */
@@ -1619,10 +1634,12 @@ code, kbd, samp, pre {
   gap: 4px;
   margin-bottom: 14px;
   border: 1px solid var(--border-color);
+  min-height: 44px;
+  box-sizing: border-box;
 }
 
 .conn-tab {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1635,8 +1652,12 @@ code, kbd, samp, pre {
   font-size: 0.85rem;
   border-radius: 8px;
   cursor: pointer;
-  transition: all 0.2s ease;
   position: relative;
+  white-space: nowrap;
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .conn-tab:hover {
@@ -1667,8 +1688,8 @@ code, kbd, samp, pre {
 }
 
 @keyframes pulse-badge {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.8; transform: scale(0.96); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.75; }
 }
 
 .conn-panel {
@@ -2637,10 +2658,12 @@ kbd {
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
   margin-bottom: 12px;
+  min-height: 44px;
+  box-sizing: border-box;
 }
 
 .tether-tab {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2653,7 +2676,11 @@ kbd {
   font-weight: 600;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: all 0.2s ease;
+  white-space: nowrap;
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .tether-tab:hover {

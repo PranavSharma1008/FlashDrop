@@ -35,7 +35,7 @@ class USBManager:
         self._original_service_order: Optional[List[str]] = None
         self._cached_android_devices: List[Dict[str, Any]] = []
         self._last_android_detect_time: float = 0.0
-        self._auto_connect_enabled: bool = True
+        self._auto_connect_enabled: bool = False
         self._auto_connect_running: bool = False
         self._auto_connect_thread: Optional[threading.Thread] = None
         self._last_auto_connected_serial: str = ""
@@ -188,7 +188,7 @@ class USBManager:
     def send_files_to_android(
         self,
         serial: str,
-        file_paths: List[Path],
+        file_paths: Any,
         target_dir: str = "/sdcard/Download",
     ) -> Dict[str, Any]:
         """Pushes local files from Mac to the connected Android device via ADB."""
@@ -215,13 +215,20 @@ class USBManager:
         total_bytes = 0
         start_time = time.time()
 
-        for fpath in file_paths:
+        for item in file_paths:
+            if isinstance(item, dict):
+                fpath = Path(item["path"])
+                dest_name = str(item.get("name") or fpath.name)
+            else:
+                fpath = Path(item)
+                dest_name = fpath.name
+
             if not fpath.exists() or not fpath.is_file():
-                failed.append({"file": fpath.name, "error": "File does not exist on Mac."})
+                failed.append({"file": dest_name, "error": "File does not exist on Mac."})
                 continue
 
             fsize = fpath.stat().st_size
-            dest_file_path = f"{target_dir.rstrip('/')}/{fpath.name}"
+            dest_file_path = f"{target_dir.rstrip('/')}/{dest_name}"
 
             try:
                 # Push file using adb push
@@ -229,13 +236,13 @@ class USBManager:
                     [adb, "-s", serial, "push", str(fpath), dest_file_path],
                     capture_output=True,
                     text=True,
-                    timeout=300,  # 5 minutes max per file
+                    timeout=120,
                     check=False,
                 )
 
                 if push_res.returncode == 0:
                     transferred.append({
-                        "name": fpath.name,
+                        "name": dest_name,
                         "size": fsize,
                         "destination": dest_file_path,
                     })
@@ -1013,6 +1020,8 @@ class USBManager:
         self._tunnel_serial = ""
         self._active_tethers.clear()
         self._tether_requested_serial = ""
+        self._last_auto_connected_serial = ""
+        self._auto_connect_enabled = False
 
         return {
             "ok": True,
@@ -1039,7 +1048,8 @@ class USBManager:
         self._auto_connect_thread.start()
 
     def _poll_auto_connect(self):
-        """Checks for newly connected USB phone and auto-starts internet bridge, or auto-disconnects on unplug."""
+        """Checks for USB device presence and cleanly restores Mac networking if wire is unplugged.
+        Does NOT connect automatically unless explicitly clicked by the user."""
         if not self._feature_enabled:
             return
 
@@ -1049,21 +1059,19 @@ class USBManager:
         ready_android = [d for d in android_devs if d.get("state") in ("ready", "reconnecting") and d.get("connection_type") == "usb"]
         ready_ios = [d for d in ios_devs if d.get("state") == "ready"]
 
-        # Case 1: Android phone plugged in over USB
-        if ready_android:
+        # Case 1: Phone is plugged in over USB
+        if ready_android or ready_ios:
             self._disconnect_grace_count = 0
-            target_serial = ready_android[0]["serial"]
-            if self._is_connecting:
-                return
-
-            daemon_alive = self.check_proxy_daemon_alive(self.PROXY_PORT, timeout=0.8)
-            proxies_enabled = self.is_macos_proxy_enabled(self.PROXY_PORT)
-            if not self._tunnel_active or not daemon_alive or not proxies_enabled:
-                logger.info("⚡ USB wire detected: %s. Auto-connecting wired internet to Mac...", target_serial)
-                res = self.start_android_usb_internet_bridge(target_serial)
-                if res.get("ok"):
-                    self._last_auto_connected_serial = target_serial
-                    logger.info("✅ Auto-connected wired mobile internet from phone %s!", target_serial)
+            if self._auto_connect_enabled and ready_android:
+                target_serial = ready_android[0]["serial"]
+                if not self._is_connecting:
+                    daemon_alive = self.check_proxy_daemon_alive(self.PROXY_PORT, timeout=0.8)
+                    proxies_enabled = self.is_macos_proxy_enabled(self.PROXY_PORT)
+                    if not self._tunnel_active or not daemon_alive or not proxies_enabled:
+                        logger.info("⚡ Auto-connecting wired internet to Mac from %s...", target_serial)
+                        res = self.start_android_usb_internet_bridge(target_serial)
+                        if res.get("ok"):
+                            self._last_auto_connected_serial = target_serial
 
         # Case 2: Wire unplugged (no USB devices connected, but tunnel was active)
         elif not ready_android and not ready_ios:

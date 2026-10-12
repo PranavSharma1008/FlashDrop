@@ -9,42 +9,47 @@
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
 </p>
 
-> **FlashDrop** is an ultra-fast, privacy-first Peer-to-Peer (P2P) file sharing and wired mobile internet system for macOS, Windows, Linux, Android, and iOS. It delivers direct device-to-device transfers at **500–600+ MB/s** over local Wi-Fi or USB cable, and enables seamless **Wired USB Phone Internet (Tethering)** on macOS with ultra-low latency (4–15ms) even when Wi-Fi is completely powered off!
+> **FlashDrop** is an ultra-fast, zero-cloud Peer-to-Peer (P2P) file sharing and wired mobile internet platform for macOS, Windows, Linux, Android, and iOS. It delivers direct device-to-device transfers at **500–600+ MB/s** over local Wi-Fi or direct USB cable, and enables seamless **Wired USB Phone Internet (Tethering)** on macOS with ultra-low latency (4–15ms) even when Mac Wi-Fi is completely powered off!
 
 ---
 
 ## 📑 Table of Contents
 
-1. [🌟 Core Superpowers](#-core-superpowers)
+1. [🌟 Core Features & Superpowers](#-core-features--superpowers)
 2. [📋 System Requirements](#-system-requirements)
 3. [🚀 Step-by-Step Installation Guide (A to Z)](#-step-by-step-installation-guide-a-to-z)
    - [Step 1: Install System Prerequisites](#step-1-install-system-prerequisites)
-   - [Step 2: Install macOS Android Tethering Driver (TetherKit)](#step-2-install-macos-android-tethering-driver-tetherkit)
+   - [Step 2: Setup macOS Android Tethering Driver (TetherKit)](#step-2-setup-macos-android-tethering-driver-tetherkit)
    - [Step 3: Prepare Your Mobile Phone](#step-3-prepare-your-mobile-phone)
    - [Step 4: Clone & Setup Python Environment](#step-4-clone--setup-python-environment)
    - [Step 5: Launch FlashDrop](#step-5-launch-flashdrop)
 4. [📖 Complete User Guide](#-complete-user-guide)
    - [1. Wireless P2P File Sharing (Wi-Fi / LAN)](#1-wireless-p2p-file-sharing-wi-fi--lan)
-   - [2. Wired USB File Transfer (Android & iPhone)](#2-wired-usb-file-transfer-android--iphone)
+   - [2. Wired USB Cable Transfers (Android & iPhone)](#2-wired-usb-cable-transfers-android--iphone)
    - [3. Wired Phone Internet (USB Tethering on macOS)](#3-wired-phone-internet-usb-tethering-on-macos)
-5. [🏗️ System Architecture & Network Ports](#️-system-architecture--network-ports)
-6. [⚡ Performance Optimization & Benchmarks](#-performance-optimization--benchmarks)
+   - [4. Keyboard Shortcuts](#4-keyboard-shortcuts)
+5. [🏗️ System Architecture & Data Flow](#️-system-architecture--data-flow)
+   - [High-Speed P2P Socket Architecture](#high-speed-p2p-socket-architecture)
+   - [Wired USB Internet & Tethering Architecture](#wired-usb-internet--tethering-architecture)
+   - [Port Reference Map](#port-reference-map)
+6. [⚡ Performance Benchmarks](#-performance-benchmarks)
 7. [🛠️ Troubleshooting & FAQ (A to Z)](#️-troubleshooting--faq-a-to-z)
 8. [📄 License](#-license)
 
 ---
 
-## 🌟 Core Superpowers
+## 🌟 Core Features & Superpowers
 
 | Feature | Description |
 | :--- | :--- |
-| 🚀 **High-Speed P2P Transfers** | Direct socket-to-socket transfers over TCP (`port 9009`) reaching **500–600+ MB/s** with 16MB chunking. |
-| 🔌 **Wired USB Internet (Tethering)** | Route unthrottled 5G/4G phone internet directly to Mac over USB cable. Works system-wide across all apps and browsers even with Mac Wi-Fi switched OFF. |
-| ⚡ **Auto-Connect on Cable Plug-in** | Plug in your USB cable and FlashDrop immediately bridges high-speed phone internet to Mac automatically. |
-| 🎛️ **Master Feature Switch** | Full manual control: turn the USB Ethernet feature ON when needed, or turn it OFF to completely close background proxying and restore normal Mac networking. |
-| 📱 **Direct USB File Push & Pull** | Transfer files directly to Android `/sdcard/Download`, `/sdcard/DCIM`, or pull files from phone into Mac's Inbox via ADB. |
-| 📦 **Bulk Export Tools** | Compress received files into `.zip` archives or generate unified `.pdf` compilations on the fly. |
-| 🔒 **100% Private & Serverless** | No third-party cloud servers or tracking. Data travels directly across your local network or USB wire. |
+| 🚀 **High-Speed P2P Transfers** | Direct socket-to-socket transfers over TCP (`port 9009`) reaching **500–600+ MB/s** with 16MB chunk streaming. |
+| 🔌 **Wired USB Phone Internet** | Route unthrottled 5G/4G phone data directly to Mac over USB cable. Works system-wide across all apps and browsers with Wi-Fi powered OFF. |
+| ⚡ **Single Master Service Switch** | Clean manual control: turn the **"Use Wired Ethernet Service"** switch ON when needed, or turn it OFF to immediately close background proxying and restore default Mac networking. |
+| 📱 **Direct USB File Push & Pull** | Push files directly to Android `/sdcard/Download`, `/sdcard/DCIM`, or browse phone filesystems to pull photos and videos directly into Mac Inbox. |
+| 🍏 **iPhone USB Hotspot & Web Link** | Connect iPhone over USB Lightning/Type-C cable, generating direct local download URLs and Finder integration. |
+| 🚀 **Live Speed Test & Ping Latency** | Built-in live speed measurement and latency ping testing directly over the wired connection. |
+| 📦 **Bulk Archive & Export** | One-click ZIP archive creation for multi-file downloads directly from Outbox or Inbox queues. |
+| 🔒 **100% Private & Serverless** | No third-party servers, no analytics, no external tracking. All data travels strictly between your local devices. |
 
 ---
 
@@ -53,12 +58,12 @@
 - **Operating Systems**:
   - **macOS**: 12.0 (Monterey), 13.0 (Ventura), 14.0 (Sonoma), 15.0+ (Sequoia) on Apple Silicon (M1/M2/M3/M4) or Intel.
   - **Windows**: Windows 10 / 11 (64-bit).
-  - **Linux**: Ubuntu 20.04+, Debian, Fedora, Arch Linux.
+  - **Linux**: Ubuntu 20.04+, Debian 11+, Fedora 36+, Arch Linux.
 - **Python**: Version **3.9** or higher.
 - **Mobile Devices**:
   - **Android**: Any phone running Android 8.0+ with USB Debugging enabled.
-  - **iPhone (iOS)**: Any iPhone running iOS 12.0+ with Personal Hotspot supported.
-- **Hardware**: Standard USB-C to USB-C or USB-A to USB-C / Lightning cable.
+  - **iPhone (iOS)**: Any iPhone running iOS 12.0+ with Personal Hotspot capability.
+- **Cables**: Standard USB-C to USB-C or USB-A to USB-C / Lightning cable.
 
 ---
 
@@ -67,10 +72,10 @@
 ### Step 1: Install System Prerequisites
 
 #### On macOS:
-Open Terminal and install [Homebrew](https://brew.sh) (if not already installed), then install Android Platform Tools (ADB) and iPhone connectivity libraries:
+Install [Homebrew](https://brew.sh) (if not already installed), then install Android Platform Tools (ADB) and iPhone connectivity libraries:
 
 ```bash
-# 1. Install Homebrew (if needed)
+# 1. Install Homebrew (if not already installed)
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
 # 2. Install Android Debug Bridge (ADB)
@@ -81,23 +86,30 @@ brew install usbmuxd libimobiledevice
 ```
 
 #### On Windows:
-1. Download **Python 3.9+** from [python.org](https://www.python.org/downloads/) (make sure to check **"Add Python to PATH"** during setup).
-2. Download **Android SDK Platform-Tools** from [Google Developer Portal](https://developer.android.com/tools/releases/platform-tools) and extract to a folder (e.g. `C:\platform-tools`), then add it to your System `PATH`.
+1. Download and install **Python 3.9+** from [python.org](https://www.python.org/downloads/) (make sure to check **"Add Python to PATH"**).
+2. Download **Android SDK Platform-Tools** from [Google Developer Portal](https://developer.android.com/tools/releases/platform-tools) and extract to a permanent folder (e.g., `C:\platform-tools`), then add it to your System `PATH`.
 3. Install **iTunes** (or Apple Mobile Device Support) from the Microsoft Store or Apple website to enable iPhone USB communication.
 
-#### On Linux (Ubuntu / Debian):
+#### On Linux (Ubuntu / Debian / Fedora / Arch):
 ```bash
+# Ubuntu / Debian
 sudo apt update
 sudo apt install python3 python3-pip python3-venv adb libimobiledevice-utils usbmuxd
+
+# Fedora
+sudo dnf install python3 python3-pip android-tools libimobiledevice usbmuxd
+
+# Arch Linux
+sudo pacman -S python python-pip android-tools libimobiledevice usbmuxd
 ```
 
 ---
 
-### Step 2: Install macOS Android Tethering Driver (TetherKit)
+### Step 2: Setup macOS Android Tethering Driver (TetherKit)
 
 > [!NOTE]
-> **Why is this needed on Mac?**
-> Unlike Windows and Linux, macOS has **never included an RNDIS (Remote Network Driver Interface Specification) driver** for Android USB tethering. When Wi-Fi is switched OFF, macOS does not recognize Android as a standard USB network card out of the box.
+> **Why is TetherKit needed on macOS?**
+> Unlike Windows and Linux, macOS does **not include native RNDIS drivers** for Android USB tethering. When Mac Wi-Fi is turned OFF, macOS cannot detect Android as a wired network card without a driver.
 
 To enable true system-wide wired 5G/4G internet that works for all Mac apps, browsers, terminal commands, and streaming without Wi-Fi, install **TetherKit**:
 
@@ -110,17 +122,17 @@ brew install XiaoMiku01/tap/tetherkit
 
 #### Approving TetherKit Permissions on macOS:
 1. Launch **TetherKit** from `/Applications` or Terminal once.
-2. macOS will display a prompt: *"System Extension Blocked"*.
+2. macOS will display: *"System Extension Blocked"*.
 3. Open **System Settings ➔ Privacy & Security**.
 4. Scroll down and click **"Allow"** next to the TetherKit Network Extension.
-5. In the network extension dialog, click **"Allow"** to add the network configuration.
-6. Once approved, Android USB tethering creates a high-speed virtual Ethernet card (`feth0`) recognized natively across all macOS software!
+5. In the network extension dialog, click **"Allow"** to add the virtual Ethernet network interface (`feth0`).
+6. Once approved, Android USB tethering creates a virtual Ethernet card recognized natively across all macOS software!
 
 ---
 
 ### Step 3: Prepare Your Mobile Phone
 
-#### For Android (Realme, Samsung, Xiaomi, Google Pixel, OnePlus, etc.):
+#### For Android (Realme, Samsung, Xiaomi, Google Pixel, OnePlus, Motorola, etc.):
 1. **Enable Developer Options**:
    - Go to **Settings ➔ About Device (or About Phone) ➔ Version**.
    - Tap **"Build Number"** 7 times until you see *"You are now a developer!"*.
@@ -146,17 +158,17 @@ brew install XiaoMiku01/tap/tetherkit
 
 ### Step 4: Clone & Setup Python Environment
 
-Open Terminal, clone the repository, and set up a virtual environment:
+Open Terminal and execute:
 
 ```bash
-# 1. Clone the repository
+# 1. Clone repository
 git clone https://github.com/PranavSharma1008/FlashDrop.git
 cd FlashDrop
 
-# 2. Create Python virtual environment
+# 2. Create virtual environment
 python3 -m venv .venv
 
-# 3. Activate the virtual environment
+# 3. Activate virtual environment
 # On macOS / Linux:
 source .venv/bin/activate
 # On Windows PowerShell:
@@ -164,14 +176,10 @@ source .venv/bin/activate
 # On Windows CMD:
 # .venv\Scripts\activate.bat
 
-# 4. Upgrade pip and install required dependencies
+# 4. Install dependencies
 pip install --upgrade pip
 pip install -r requirements.txt
 ```
-
-*Contents of `requirements.txt`:*
-- `Flask`: Powers the responsive REST API and web application server.
-- `pyOpenSSL`: Provides optional high-speed TLS/HTTPS certificate generation.
 
 ---
 
@@ -180,25 +188,29 @@ pip install -r requirements.txt
 Start the application with:
 
 ```bash
+# Standard launch:
 python app.py
+
+# Or via macOS shortcut script:
+chmod +x flashdrop.sh
+./flashdrop.sh
 ```
 
-Upon starting, FlashDrop automatically discovers your local IP address and binds to free ports:
+Upon launching, FlashDrop automatically discovers your local IP and binds to open ports:
 ```text
 ================================================================================
 ⚡ FlashDrop - Ultra High Speed Local P2P File Sharing
 ================================================================================
-  Web UI:         http://10.57.66.170:5001  (or http://127.0.0.1:5001)
+  Web UI:         http://127.0.0.1:5001  (or http://192.168.1.100:5001)
   TCP Transfer:   port 9009
   Storage:        data/inbox & data/outbox
 ================================================================================
 ```
 
-Open your browser and navigate to:
-**`http://localhost:5001`** (or `http://<your-ip>:5001`)
+Open your browser and navigate to: **`http://localhost:5001`** (or **`http://localhost:5000`**).
 
 > [!TIP]
-> **AirPlay Receiver Port 5000 on macOS**: macOS Monterey and newer utilize port `5000` for AirPlay Receiver. FlashDrop detects this automatically and safely binds to port `5001` with zero configuration needed.
+> **AirPlay Port 5000 Auto-Detection**: macOS Monterey and newer use port `5000` for AirPlay Receiver. FlashDrop detects this automatically and safely binds to port `5001` with zero manual intervention required.
 
 ---
 
@@ -206,108 +218,118 @@ Open your browser and navigate to:
 
 ### 1. Wireless P2P File Sharing (Wi-Fi / LAN)
 
-Stream huge files between computers, tablets, and phones across your home/office Wi-Fi at maximum physical link speed.
-
-1. **Connect Devices**:
-   - Open FlashDrop on both machines (e.g. Device A and Device B).
-   - In the **Device Connection** card, enter the receiver's IP address (shown at the top of their dashboard) and click **Connect**.
-2. **Stage Outbox Files**:
-   - Drag and drop files or folders into the **Outbox Staging** area on Device A.
-3. **Send**:
-   - Select the files you want to transmit and click **⚡ Send Selected Files**.
-4. **Instant Transfer**:
-   - FlashDrop streams the files through dedicated single-socket TCP streams with 16MB chunking.
-   - Both sender and receiver see live throughput graphs (MB/s), elapsed time, and ETA countdowns.
-5. **Receive & Export**:
-   - Files land directly in the receiver's **Inbox** (`data/inbox`).
-   - Click **Download**, or bundle multiple items as a **ZIP Archive** or **PDF compilation**.
+1. Open FlashDrop on both machines (Sender and Receiver).
+2. In the **Device Connection** card, enter the receiver's IP address (displayed at the top of their dashboard) and click **Connect**.
+3. Drag & drop files into the **Sender Outbox** queue.
+4. Select the files you want to transmit and click **⚡ Send Selected Files**.
+5. Files stream through high-speed TCP sockets (`port 9009`) at physical link saturation (up to **500–600+ MB/s**).
+6. Files appear immediately in the receiver's **Inbox** (`data/inbox`).
 
 ---
 
-### 2. Wired USB File Transfer (Android & iPhone)
+### 2. Wired USB Cable Transfers (Android & iPhone)
 
-Transfer large video recordings, raw photos, or documents directly over a USB cable without consuming local network bandwidth.
-
-1. Connect your phone via USB cable and switch the connection tab to **🔌 USB Cable**.
+1. Connect your phone via USB cable and switch the connection tab to **🔌 USB Cable (Direct)**.
 2. Select your device from the dropdown.
-3. **Push to Phone**:
-   - Choose a target directory on your phone (e.g., `/sdcard/Download`, `/sdcard/DCIM`).
-   - Click **⚡ Push Selected Files to Phone**. Files transfer at full USB bus speed directly into phone storage.
-4. **Browse & Import from Phone**:
-   - Click **📂 Browse & Import from Phone** to view the phone's filesystem.
+3. **Push to Android**:
+   - Choose a target directory on your phone (e.g. `/sdcard/Download`, `/sdcard/DCIM`).
+   - Click **⚡ Push Selected Files to Phone**. Files transfer at full USB bus speed.
+4. **Browse & Import from Android**:
+   - Click **📂 Browse & Import from Phone** to view the phone's remote filesystem.
    - Select remote photos, videos, or documents and pull them directly into Mac's Inbox!
+5. **Share with iPhone**:
+   - Select files from Outbox, click **🍏 Prepare for iPhone**, and open the generated local USB link on your iPhone.
 
 ---
 
 ### 3. Wired Phone Internet (USB Tethering on macOS)
 
-Share unthrottled 5G/4G cellular speeds directly with your Mac over USB cable. Perfect for high-speed downloads, low-ping gaming, video streaming, or situations where Wi-Fi is unavailable or restricted.
-
-```mermaid
-flowchart LR
-    Phone["📱 Android / iPhone (5G/4G Data)"] -->|USB-C / Lightning Cable| Mac["💻 Mac (Wi-Fi OFF)"]
-    Mac -->|TetherKit NIC (feth0) / Tunnel| Apps["🌐 Safari, Brave, Chrome, Terminal, Zoom, All Apps"]
-```
-
-#### Key Capabilities:
-- **Master Feature Switch**: Located at the top of the Tethering card.
-  - **ON (Enabled)**: Enables USB tethering, automated device monitoring, and high-speed network routing.
-  - **OFF (Disabled)**: Shuts down all tethering services, terminates proxies, and completely restores normal macOS network settings.
-- **Auto-Connect on Cable Plug-in**: When toggled ON, plugging in your USB cable routes full phone internet to Mac within seconds without having to open the app or click any buttons.
-- **Scan & Refresh**: Click **🔍 Scan & Refresh** in the card header at any time to scan for connected devices and query live link parameters.
-- **Single Action Button**:
-  - When disconnected: **⚡ Connect Mobile Internet (USB)**
-  - When active: **🔌 Disconnect Mobile Internet**
-- **Live Speed Test & Ping Latency**: Click **🚀 Test Speed** to measure live download throughput and ping latency over the wired link (typically 4–15ms).
+1. Ensure the **"Use Wired Ethernet Service"** toggle is **Enabled**.
+2. Connect your phone via USB cable:
+   - **For Android**: Tap **⚡ Connect Mobile Internet (USB)**. FlashDrop wakes your screen, opens tethering settings, and establishes the wired link.
+   - **For iPhone**: Turn ON **Personal Hotspot ➔ Allow Others to Join ➔ USB Only**. FlashDrop bridges the interface immediately.
+3. Test your connection: Click **🚀 Test Speed** to measure live download throughput and ping latency over the wired phone link.
+4. When finished, click **🔌 Disconnect Mobile Internet** or toggle the master switch OFF to restore default Mac network settings.
 
 ---
 
-## 🏗️ System Architecture & Network Ports
+### 4. Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| <kbd>?</kbd> | Open Keyboard Shortcuts help modal |
+| <kbd>Enter</kbd> | Send selected files from Outbox |
+| <kbd>A</kbd> / <kbd>a</kbd> | Select / deselect all files |
+| <kbd>R</kbd> / <kbd>r</kbd> | Refresh file queues and connected USB devices |
+| <kbd>D</kbd> / <kbd>d</kbd> | Download selected files as ZIP archive |
+| <kbd>Esc</kbd> | Close active modal dialog |
+
+---
+
+## 🏗️ System Architecture & Data Flow
+
+### High-Speed P2P Socket Architecture
 
 ```mermaid
 flowchart TD
-    subgraph Host [Mac / PC Host]
-        FlaskServer["Flask App Server (:5001)"]
-        TCPServer["TCP P2P Server (:9009)"]
-        USBBridge["USB Manager & Tether Bridge"]
-        UI["Web Dashboard UI"]
+    subgraph SenderHost ["Sender Host (Mac / PC)"]
+        WebUI["Web Dashboard UI"]
+        FlaskAPI["Flask REST API (:5001)"]
+        Outbox["Outbox Staging (16MB Chunks)"]
+        TCPSender["TCP Client Socket (8MB Buffer)"]
     end
 
-    subgraph Peer [Remote Wi-Fi Peer]
-        PeerTCP["Remote TCP Client"]
+    subgraph ReceiverHost ["Receiver Host (Peer Machine)"]
+        TCPReceiver["TCP Server Socket (:9009)"]
+        DiskWriter["Streaming Disk Writer"]
+        Inbox["Receiver Inbox (data/inbox)"]
     end
 
-    subgraph Phone [Mobile Phone]
-        ADB["ADB Daemon / usbmuxd"]
-        Tether["5G / 4G Cellular Link"]
-    end
-
-    UI <-->|HTTP REST| FlaskServer
-    PeerTCP <==>|16MB TCP Chunks| TCPServer
-    FlaskServer <--> USBBridge
-    USBBridge <==>|USB Wire Link| Phone
+    WebUI -->|REST Command| FlaskAPI
+    FlaskAPI --> Outbox
+    Outbox --> TCPSender
+    TCPSender ==>|High-Speed TCP Stream| TCPReceiver
+    TCPReceiver --> DiskWriter
+    DiskWriter --> Inbox
 ```
 
-### Port Reference:
+### Wired USB Internet & Tethering Architecture
+
+```mermaid
+flowchart LR
+    Phone["📱 Android / iPhone (5G/4G Data)"] -->|High-Speed USB Cable| Mac["💻 Mac Host (Wi-Fi OFF)"]
+    
+    subgraph MacNetworking ["macOS Networking Layer"]
+        TetherKit["TetherKit Virtual NIC (feth0)"]
+        ProxyTunnel["Direct USB Tunnel (:10808)"]
+    end
+    
+    Mac --> TetherKit
+    Mac --> ProxyTunnel
+    TetherKit --> SystemApps["🌐 System-wide Internet (Browsers, Terminal, Streaming)"]
+    ProxyTunnel --> SystemApps
+```
+
+### Port Reference Map:
 
 | Port | Protocol | Purpose |
 | :--- | :--- | :--- |
-| **`5001`** *(or `5000`)* | HTTP / REST | Web UI, REST endpoints, device discovery, file outbox staging. |
-| **`9009`** | TCP Socket | High-speed direct P2P binary chunk transmission between peers. |
-| **`10808`** | TCP Loopback | Internal direct USB proxy tunnel fallback (used on `127.0.0.1`). |
+| **`5001`** *(or `5000`)* | HTTP / REST | Web UI, REST endpoints, device discovery, file staging. |
+| **`9009`** | TCP Socket | Ultra-high-speed binary P2P file chunk transmission. |
+| **`10808`** | TCP Loopback | Internal direct USB proxy tunnel fallback (`127.0.0.1`). |
 
 ---
 
-## ⚡ Performance Optimization & Benchmarks
+## ⚡ Performance Benchmarks
 
-FlashDrop uses a sequential single-socket architecture with enlarged 8MB OS socket buffers and 16MB chunk streaming, eliminating thread lock contention and saturating physical bandwidth:
+FlashDrop uses a sequential single-socket architecture with enlarged 8MB OS socket buffers and 16MB chunk streaming, completely eliminating thread contention:
 
 | Metric | Multi-Threaded Locking (4MB Chunks) | FlashDrop Sequential (16MB Chunks) | Gain |
 | :--- | :--- | :--- | :--- |
 | **1 GB Transfer Time** | ~45 – 90 seconds | **~4 – 7 seconds** | **~8x Faster** |
 | **Transfer Speed** | 100 – 180 MB/s | **500 – 600+ MB/s** | **+300% Saturation** |
 | **Wired USB Internet Latency** | 60 – 120 ms (Wi-Fi hop) | **4 – 15 ms (Direct USB Link)** | **~90% Lower Ping** |
-| **CPU Overhead** | High (Context switching) | Minimal (<3% single-thread) | **Efficient & Cool** |
+| **CPU Overhead** | High (Context switching) | Minimal (<3% single-thread) | **Cool & Efficient** |
 
 ---
 
@@ -323,7 +345,7 @@ FlashDrop uses a sequential single-socket architecture with enlarged 8MB OS sock
 - Install **TetherKit** (`brew install XiaoMiku01/tap/tetherkit`) and approve its Network Extension in **System Settings ➔ Privacy & Security**. Once approved, macOS creates a real virtual network card (`feth0`) that handles all internet traffic seamlessly with Wi-Fi off.
 
 ### Q3: How do I turn OFF the USB Internet feature completely?
-- Toggle the **Wired Ethernet & USB Internet Feature** master switch to **OFF** in the FlashDrop dashboard.
+- Toggle the **"Use Wired Ethernet Service"** master switch to **OFF** in the FlashDrop dashboard.
 - This immediately disconnects active tethering, shuts down background processes, and leaves your Mac's default network settings clean.
 
 ### Q4: Port 5000 is already in use by AirPlay on Mac.
@@ -337,9 +359,12 @@ FlashDrop uses a sequential single-socket architecture with enlarged 8MB OS sock
 - Staged outgoing files reside in `data/outbox`.
 - You can change or view these folders at any time directly in the web dashboard or Finder.
 
+### Q7: The UI tabs or cards feel like they jump or wrap.
+- FlashDrop includes fixed, stable height containers and `white-space: nowrap` rules to keep all platform tabs and buttons rock-solid regardless of window size.
+
 ---
 
 ## 📄 License
 
-This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
-Feel free to use, modify, and distribute FlashDrop in your personal and commercial workflows!
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.  
+Crafted with ❤️ by **Pranav Sharma**.

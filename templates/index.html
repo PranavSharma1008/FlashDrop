@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20" />
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
   </head>
   <body>
@@ -423,19 +423,19 @@
             </div>
             <p class="card-subtitle">Share your phone's unthrottled 5G/4G cellular data with your Mac over USB cable at full wired speed</p>
 
-            <!-- Master USB Ethernet Feature Enable/Disable Switch -->
+            <!-- Single Master USB Ethernet Service Switch -->
             <div class="tether-feature-bar" id="tetherFeatureBar" style="margin-bottom: 14px; padding: 12px 16px; background: var(--panel-hover, rgba(59, 130, 246, 0.08)); border: 1px solid var(--panel-border, rgba(59, 130, 246, 0.25)); border-radius: 12px; display: flex; align-items: center; justify-content: space-between; gap: 14px;">
               <div style="display: flex; align-items: center; gap: 12px;">
                 <span style="font-size: 1.4rem;">⚡</span>
                 <div>
                   <div style="display: flex; align-items: center; gap: 8px;">
-                    <strong style="font-size: 0.92rem; color: var(--text-main); font-weight: 700;">Wired Ethernet & USB Internet Feature</strong>
+                    <strong style="font-size: 0.92rem; color: var(--text-main); font-weight: 700;">Use Wired Ethernet Service</strong>
                     <span id="tetherFeatureStateBadge" class="status-badge status-connected" style="font-size: 0.7rem; padding: 2px 7px;">Enabled</span>
                   </div>
-                  <span style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-top: 2px;">Turn ON to share unthrottled 5G/4G phone internet with Mac over USB. Turn OFF to completely close and disable.</span>
+                  <span style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-top: 2px;">Turn ON to use mobile internet over USB Ethernet cable. Turn OFF to completely close and disable.</span>
                 </div>
               </div>
-              <label class="switch" style="position: relative; display: inline-block; width: 48px; height: 26px; margin: 0; flex-shrink: 0;" title="Toggle USB Ethernet Feature ON or OFF">
+              <label class="switch" style="position: relative; display: inline-block; width: 48px; height: 26px; margin: 0; flex-shrink: 0;" title="Toggle USB Ethernet Service ON or OFF">
                 <input type="checkbox" id="tetherFeatureMasterToggle" checked>
                 <span class="slider"></span>
               </label>
@@ -444,9 +444,9 @@
             <!-- Feature Disabled Placeholder (Visible when Feature is OFF) -->
             <div id="tetherFeatureDisabledBox" class="hidden" style="padding: 28px 20px; text-align: center; background: var(--bg-base, rgba(0,0,0,0.02)); border: 1px dashed var(--panel-border, rgba(0,0,0,0.15)); border-radius: 12px; margin-bottom: 14px;">
               <span style="font-size: 2.2rem; display: block; margin-bottom: 8px;">🔌</span>
-              <strong style="font-size: 1rem; color: var(--text-main); display: block; margin-bottom: 4px;">USB Ethernet Feature is Closed</strong>
+              <strong style="font-size: 1rem; color: var(--text-main); display: block; margin-bottom: 4px;">Wired Ethernet Service is Closed</strong>
               <p style="font-size: 0.82rem; color: var(--text-muted); max-width: 440px; margin: 0 auto 14px auto; line-height: 1.5;">Wired internet sharing is completely turned off. Normal Mac network settings are active. Turn the switch above ON whenever you want wired USB internet from your phone.</p>
-              <button id="enableTetherFeatureBtn" type="button" class="btn btn-primary btn-sm">⚡ Turn Feature ON</button>
+              <button id="enableTetherFeatureBtn" type="button" class="btn btn-primary btn-sm">⚡ Turn Service ON</button>
             </div>
 
             <!-- Tether Body Container (Hidden when Feature is OFF) -->
@@ -461,21 +461,6 @@
                   <span>🍏 iPhone (iOS)</span>
                   <span id="iosCountBadge" class="tether-tab-badge">0</span>
                 </button>
-              </div>
-
-              <!-- Auto-Connect on Wire Connection Switch -->
-              <div class="tether-autoconnect-bar" style="margin-bottom: 12px; padding: 10px 14px; background: var(--panel-hover, rgba(59, 130, 246, 0.08)); border: 1px solid var(--panel-border, rgba(59, 130, 246, 0.2)); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                  <span style="font-size: 1.25rem;">⚡</span>
-                  <div>
-                    <strong style="font-size: 0.88rem; color: var(--text-main); font-weight: 600; display: block;">Auto-Connect on Cable Plug-in</strong>
-                    <span style="font-size: 0.76rem; color: var(--text-muted);">Route full phone internet to Mac immediately when USB cable is connected</span>
-                  </div>
-                </div>
-                <label class="switch" style="position: relative; display: inline-block; width: 44px; height: 24px; margin: 0; flex-shrink: 0;">
-                  <input type="checkbox" id="tetherAutoConnectToggle" checked>
-                  <span class="slider"></span>
-                </label>
               </div>
 
               <!-- Device & Network Info Box -->
@@ -854,7 +839,7 @@
       <span class="shortcuts-pill-text">for shortcuts</span>
     </button>
 
-    <script src="{{ url_for('static', filename='app.js') }}?v=17" defer></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=21" defer></script>
   </body>
 </html>
 

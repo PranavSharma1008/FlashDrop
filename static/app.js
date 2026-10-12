@@ -28,6 +28,7 @@ const state = {
   currentAndroidRemotePath: "/sdcard/Download",
   androidRemoteItems: [],
   tetherFeatureEnabled: true,
+  hasBeenTetheredOnce: false,
 };
 
 
@@ -36,49 +37,43 @@ const byId = (id) => document.getElementById(id);
 class Toast {
   static create(message, type = "info", duration = 3000) {
     const container = byId("toastContainer");
+    if (!container) return;
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
 
-    const trimmedMessage = message.trim();
-    const leadingIcons = ["✅", "❌", "ℹ️", "⚠️", "📁", "📤", "📥", "📋"];
-    const leadingIcon = leadingIcons.find((icon) =>
-      trimmedMessage.startsWith(icon),
-    );
+    const trimmedMessage = (message || "").trim();
+    // Detect leading emoji / icon if present
+    const emojiMatch = trimmedMessage.match(/^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u);
 
-    const normalizeIcon = (icon) => icon.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let icon = "";
+    let messageText = trimmedMessage;
 
-    const normalizedMessage = leadingIcon
-      ? trimmedMessage.replace(
-          new RegExp("^(" + normalizeIcon(leadingIcon) + ")+\\s*"),
-          leadingIcon + " ",
-        )
-      : trimmedMessage;
+    if (emojiMatch) {
+      icon = emojiMatch[1];
+      messageText = trimmedMessage.slice(emojiMatch[0].length);
+    } else {
+      if (type === "success") icon = "✅";
+      else if (type === "error") icon = "❌";
+      else if (type === "info") icon = "ℹ️";
+      else icon = "💬";
+    }
 
     // Deduplicate toasts: ignore duplicate pop-ups within 3 seconds or existing matching DOM toasts
     const existingToasts = Array.from(container.children);
     const isDuplicate = existingToasts.some((el) => {
       const msgEl = el.querySelector(".toast-message");
-      return msgEl && msgEl.textContent.trim() === normalizedMessage.trim();
+      return msgEl && msgEl.textContent.trim() === messageText.trim();
     });
 
-    if (isDuplicate || (Toast._lastMsg === normalizedMessage && Date.now() - (Toast._lastTime || 0) < 3000)) {
+    if (isDuplicate || (Toast._lastMsg === trimmedMessage && Date.now() - (Toast._lastTime || 0) < 3000)) {
       return;
     }
-    Toast._lastMsg = normalizedMessage;
+    Toast._lastMsg = trimmedMessage;
     Toast._lastTime = Date.now();
 
-    const showIcon = !leadingIcon;
-    let icon = "";
-    if (showIcon) {
-      icon = "💬";
-      if (type === "success") icon = "✅";
-      else if (type === "error") icon = "❌";
-      else if (type === "info") icon = "ℹ️";
-    }
-
     toast.innerHTML = `
-      <span class="toast-icon">${icon}</span>
-      <span class="toast-message">${normalizedMessage}</span>
+      ${icon ? `<span class="toast-icon">${icon}</span>` : ""}
+      <span class="toast-message">${messageText}</span>
     `;
 
     container.appendChild(toast);
@@ -91,11 +86,28 @@ class Toast {
     }, duration);
   }
 
+  static dismissInfo() {
+    const container = byId("toastContainer");
+    if (!container) return;
+    const infoToasts = container.querySelectorAll(".toast.info");
+    infoToasts.forEach((t) => {
+      t.classList.add("removing");
+      setTimeout(() => t.remove(), 250);
+    });
+  }
+
+  static clear() {
+    const container = byId("toastContainer");
+    if (container) container.innerHTML = "";
+  }
+
   static success(message, duration) {
+    Toast.dismissInfo();
     Toast.create(message, "success", duration);
   }
 
   static error(message, duration) {
+    Toast.dismissInfo();
     Toast.create(message, "error", duration);
   }
 
@@ -610,8 +622,13 @@ function renderInbox(files) {
 
 async function refreshOutbox() {
   const data = await fetchJSON("/api/outbox");
-  state.outbox = data.files || [];
-  renderOutbox();
+  const files = data.files || [];
+  state.outbox = files;
+  const outboxKey = JSON.stringify(files.map((f) => ({ id: f.file_id, s: f.size, st: f.status })));
+  if (state._lastOutboxKey !== outboxKey) {
+    state._lastOutboxKey = outboxKey;
+    renderOutbox();
+  }
 }
 
 async function refreshInbox() {
@@ -627,7 +644,11 @@ async function refreshInbox() {
 
   state.inboxFiles = files;
   state.inboxLength = files.length;
-  renderInbox(state.inboxFiles);
+  const inboxKey = JSON.stringify(files.map((f) => ({ n: f.name, s: f.size })));
+  if (state._lastInboxKey !== inboxKey) {
+    state._lastInboxKey = inboxKey;
+    renderInbox(state.inboxFiles);
+  }
 }
 
 function startInboxAutoRefresh() {
@@ -1478,8 +1499,8 @@ async function sendFiles() {
     state.selected.has(item.file_id),
   );
 
-  // If in USB mode, route directly to the connected USB device handler
-  if (state.connectionMode === "usb") {
+  // If in USB mode or if a USB device is selected and no Wi-Fi peer is connected, route directly to USB
+  if (state.connectionMode === "usb" || (!state.peerIp && state.selectedUsbDevice)) {
     if (!state.selectedUsbDevice) {
       Toast.error("No USB device selected. Please select a connected mobile device.");
       return;
@@ -2118,14 +2139,16 @@ function switchConnectionMode(mode) {
 async function scanUsbDevices(isManual = false) {
   const scanBtn = byId("scanUsbDevicesBtn");
   const scanNowBtn = byId("scanUsbNowBtn");
-  if (scanBtn) setButtonLoading(scanBtn, true);
-  if (scanNowBtn) setButtonLoading(scanNowBtn, true);
+  if (isManual) {
+    if (scanBtn) setButtonLoading(scanBtn, true);
+    if (scanNowBtn) setButtonLoading(scanNowBtn, true);
+  }
 
   try {
     const data = await fetchJSON("/api/usb/devices", {}, 8000);
     const devices = data.all_devices || [];
     state.usbDevices = devices;
-    renderUsbDevices(data);
+    renderUsbDevices(data, isManual);
 
     if (isManual) {
       if (devices.length > 0) {
@@ -2139,12 +2162,14 @@ async function scanUsbDevices(isManual = false) {
       Toast.error(`USB scan failed: ${err.message}`);
     }
   } finally {
-    if (scanBtn) setButtonLoading(scanBtn, false);
-    if (scanNowBtn) setButtonLoading(scanNowBtn, false);
+    if (isManual) {
+      if (scanBtn) setButtonLoading(scanBtn, false);
+      if (scanNowBtn) setButtonLoading(scanNowBtn, false);
+    }
   }
 }
 
-function renderUsbDevices(data) {
+function renderUsbDevices(data, forceRender = false) {
   const container = byId("usbDevicesContainer");
   const actionsArea = byId("usbActionsArea");
   const selectEl = byId("usbDeviceSelect");
@@ -2157,8 +2182,19 @@ function renderUsbDevices(data) {
   const iosCount = devices.filter((d) => d.platform === "ios").length;
   const androidBadge = byId("androidCountBadge");
   const iosBadge = byId("iosCountBadge");
-  if (androidBadge) androidBadge.textContent = String(androidCount);
-  if (iosBadge) iosBadge.textContent = String(iosCount);
+  if (androidBadge && androidBadge.textContent !== String(androidCount)) {
+    androidBadge.textContent = String(androidCount);
+  }
+  if (iosBadge && iosBadge.textContent !== String(iosCount)) {
+    iosBadge.textContent = String(iosCount);
+  }
+
+  // Prevent DOM thrashing / jumping if devices have not changed
+  const devKey = JSON.stringify(devices.map((d) => ({ s: d.serial, st: d.state, m: d.model, n: d.name })));
+  if (!forceRender && state._lastRenderedDevicesKey === devKey) {
+    return;
+  }
+  state._lastRenderedDevicesKey = devKey;
 
   if (devices.length === 0) {
     container.innerHTML = `
@@ -2331,65 +2367,78 @@ async function sendSelectedToAndroid() {
   state.currentOperation = "send";
   state.cancelRequested = false;
   state.transferStartTime = Date.now();
-  startTransferMonitoring();
 
-  Toast.info(`⚡ Pushing ${totalCount} file(s) to Android via USB cable...`);
+  showTransferProgress();
+  const topBadge = byId("transferBadge");
+  if (topBadge) {
+    topBadge.textContent = "USB Sending";
+    topBadge.className = "status-badge status-active";
+    topBadge.style.background = "#10b981";
+    topBadge.style.color = "#ffffff";
+  }
 
   let completedCount = 0;
   let totalBytes = 0;
 
-  for (let i = 0; i < totalCount; i++) {
-    if (state.cancelRequested) {
-      Toast.info(`Transfer stopped. Successfully pushed ${completedCount} file(s).`);
-      break;
-    }
-
-    const file = selectedItems[i];
-    const pct = Math.round((i / totalCount) * 100);
-    const remaining = totalCount - completedCount;
-
-    // Update HUD
-    const speedBadge = byId("speedBadge");
-    if (speedBadge) {
-      speedBadge.classList.remove("hidden");
-      speedBadge.textContent = `⚡ Pushing ${i + 1}/${totalCount}`;
-    }
-    const filenameEl = byId("currentFileName");
-    if (filenameEl) filenameEl.textContent = `${file.name} (${remaining} left)`;
-    const bar = byId("bar");
-    if (bar) bar.style.width = `${pct}%`;
-    const pctEl = byId("progressPercent");
-    if (pctEl) {
-      pctEl.classList.remove("hidden");
-      pctEl.textContent = `${pct}%`;
-    }
-
-    try {
-      const res = await fetchJSON("/api/usb/android/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          serial: dev.serial,
-          file_ids: [file.file_id],
-          target_dir: targetDir,
-        }),
-      }, 60000);
-
-      if (res.ok && res.transferred_count > 0) {
-        completedCount++;
-        totalBytes += (res.total_bytes || 0);
-
-        // One-by-one removal from Outbox selection
-        state.selected.delete(file.file_id);
-        renderOutbox();
+  try {
+    for (let i = 0; i < totalCount; i++) {
+      if (state.cancelRequested) {
+        Toast.info(`Transfer stopped. Successfully pushed ${completedCount} file(s).`);
+        break;
       }
-    } catch (err) {
-      console.warn(`Failed sending ${file.name}:`, err);
-    }
-  }
 
-  if (btn) setButtonLoading(btn, false);
-  if (mainSendBtn) setButtonLoading(mainSendBtn, false);
+      const file = selectedItems[i];
+      const pct = Math.round((i / totalCount) * 100);
+      const remaining = totalCount - completedCount;
+
+      // Update HUD
+      const speedBadge = byId("speedBadge");
+      if (speedBadge) {
+        speedBadge.classList.remove("hidden");
+        speedBadge.textContent = `⚡ Pushing ${i + 1}/${totalCount}`;
+      }
+      const filenameEl = byId("currentFileName");
+      if (filenameEl) filenameEl.textContent = `${file.name} (${remaining} left)`;
+      const bar = byId("bar");
+      if (bar) bar.style.width = `${pct}%`;
+      const pctEl = byId("progressPercent");
+      if (pctEl) {
+        pctEl.classList.remove("hidden");
+        pctEl.textContent = `${pct}%`;
+      }
+
+      try {
+        const res = await fetchJSON("/api/usb/android/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            serial: dev.serial,
+            file_ids: [file.file_id],
+            target_dir: targetDir,
+          }),
+        }, 60000);
+
+        if (res && res.ok && res.transferred_count > 0) {
+          completedCount++;
+          totalBytes += (res.total_bytes || 0);
+
+          // One-by-one removal from Outbox selection
+          state.selected.delete(file.file_id);
+          renderOutbox();
+        } else {
+          const errMsg = res?.error || (res?.failed && res.failed[0]?.error) || "Transfer failed";
+          Toast.error(`Failed pushing ${file.name}: ${errMsg}`);
+        }
+      } catch (err) {
+        console.warn(`Failed sending ${file.name}:`, err);
+        Toast.error(`Failed sending ${file.name}: ${err.message}`);
+      }
+    }
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+    if (mainSendBtn) setButtonLoading(mainSendBtn, false);
+    state.currentOperation = null;
+  }
 
   if (completedCount > 0) {
     playSuccessChime();
@@ -2399,6 +2448,8 @@ async function sendSelectedToAndroid() {
     markTransferCompleted(totalBytes, completedCount, `USB Transfer Complete (${speed} MB/s)`);
     state.selected.clear();
     renderOutbox();
+  } else if (!state.cancelRequested) {
+    markTransferCompleted(0, 0);
   }
 }
 
@@ -2449,8 +2500,6 @@ async function sendSelectedToIos() {
   const mainSendBtn = byId("sendFiles");
   if (btn) setButtonLoading(btn, true);
   if (mainSendBtn) setButtonLoading(mainSendBtn, true);
-
-  Toast.info(`⚡ Preparing ${selectedItems.length} file(s) for iPhone transfer...`);
 
   try {
     const res = await fetchJSON("/api/usb/ios/send", {
@@ -2771,8 +2820,6 @@ async function pullSelectedAndroidFiles() {
     cancelBtn.textContent = "⏹️ Stop";
   }
 
-  Toast.info(`📥 Importing ${totalCount} file(s) one-by-one from phone...`);
-
   let completedCount = 0;
   let totalBytes = 0;
   const startTime = Date.now();
@@ -3061,7 +3108,7 @@ async function refreshTetheringAndDevices(isManual = false) {
   const androidBadge = byId("androidCountBadge");
   const iosBadge = byId("iosCountBadge");
 
-  if (refreshBtn) refreshBtn.classList.add("loading");
+  if (isManual && refreshBtn) refreshBtn.classList.add("loading");
 
   try {
     const res = await fetchJSON("/api/usb/tether/status", {}, 8000);
@@ -3077,16 +3124,22 @@ async function refreshTetheringAndDevices(isManual = false) {
     const iosDevs = res.ios_devices || [];
     const allDevs = res.all_devices || [];
 
-    if (androidBadge) androidBadge.textContent = String(androidDevs.length);
-    if (iosBadge) iosBadge.textContent = String(iosDevs.length);
+    if (androidBadge && androidBadge.textContent !== String(androidDevs.length)) {
+      androidBadge.textContent = String(androidDevs.length);
+    }
+    if (iosBadge && iosBadge.textContent !== String(iosDevs.length)) {
+      iosBadge.textContent = String(iosDevs.length);
+    }
 
-    // Auto-detect platform if only one type is connected
-    if (iosDevs.length > 0 && androidDevs.length === 0 && state.tetherPlatform !== "ios") {
-      state.tetherPlatform = "ios";
-      switchTetherPlatform("ios");
-    } else if (androidDevs.length > 0 && iosDevs.length === 0 && state.tetherPlatform !== "android") {
-      state.tetherPlatform = "android";
-      switchTetherPlatform("android");
+    // Auto-detect platform if only one type is connected AND user has not manually picked a platform
+    if (!state.userSelectedPlatform) {
+      if (iosDevs.length > 0 && androidDevs.length === 0 && state.tetherPlatform !== "ios") {
+        state.tetherPlatform = "ios";
+        switchTetherPlatform("ios");
+      } else if (androidDevs.length > 0 && iosDevs.length === 0 && state.tetherPlatform !== "android") {
+        state.tetherPlatform = "android";
+        switchTetherPlatform("android");
+      }
     }
 
     // Set selected device
@@ -3104,13 +3157,8 @@ async function refreshTetheringAndDevices(isManual = false) {
     const wasTethered = state.isTethered;
     state.isTethered = Boolean(res.is_tethered);
 
-    // Sync Auto-Connect toggle if present
-    const autoConnectToggle = byId("tetherAutoConnectToggle");
-    if (autoConnectToggle && res.auto_connect !== undefined && document.activeElement !== autoConnectToggle) {
-      autoConnectToggle.checked = Boolean(res.auto_connect);
-    }
-
     if (res.is_tethered) {
+      state.hasBeenTetheredOnce = true;
       if (!wasTethered && res.auto_connected) {
         Toast.success("⚡ USB Wire Connected! Full mobile internet active on Mac for all apps & browsers.");
         playSuccessChime();
@@ -3125,34 +3173,42 @@ async function refreshTetheringAndDevices(isManual = false) {
       const activeBadge = byId("tetherActiveBadge");
 
       if (act.mode === "tetherkit") {
-        if (activeBadge) activeBadge.textContent = "🟢 WIRED ETHERNET (TETHERKIT)";
-        if (statusBadge) statusBadge.textContent = "Active (TetherKit NIC)";
+        if (activeBadge && activeBadge.textContent !== "🟢 WIRED ETHERNET (TETHERKIT)") activeBadge.textContent = "🟢 WIRED ETHERNET (TETHERKIT)";
+        if (statusBadge && statusBadge.textContent !== "Active (TetherKit NIC)") statusBadge.textContent = "Active (TetherKit NIC)";
       } else if (act.mode === "native_usb" || act.mode === "ios_hotspot") {
-        if (activeBadge) activeBadge.textContent = "🟢 WIRED 5G ACTIVE";
-        if (statusBadge) statusBadge.textContent = "Active (Wired 5G)";
+        if (activeBadge && activeBadge.textContent !== "🟢 WIRED 5G ACTIVE") activeBadge.textContent = "🟢 WIRED 5G ACTIVE";
+        if (statusBadge && statusBadge.textContent !== "Active (Wired 5G)") statusBadge.textContent = "Active (Wired 5G)";
       } else {
         // usb_tunnel
-        if (activeBadge) activeBadge.textContent = "🟢 WIRED USB TUNNEL (FULL MAC ACCESS)";
-        if (statusBadge) statusBadge.textContent = "Active (Wired Internet)";
+        if (activeBadge && activeBadge.textContent !== "🟢 WIRED USB TUNNEL (FULL MAC ACCESS)") activeBadge.textContent = "🟢 WIRED USB TUNNEL (FULL MAC ACCESS)";
+        if (statusBadge && statusBadge.textContent !== "Active (Wired Internet)") statusBadge.textContent = "Active (Wired Internet)";
       }
 
       if (requestBanner) requestBanner.classList.add("hidden");
       if (activeDashboard) activeDashboard.classList.remove("hidden");
 
-      if (ifaceNameEl) ifaceNameEl.textContent = act.name || act.interface || "USB Ethernet";
-      if (macIpEl) macIpEl.textContent = act.ip || "--";
-      if (gatewayEl) gatewayEl.textContent = res.default_gateway || act.gateway || "--";
+      if (ifaceNameEl && ifaceNameEl.textContent !== (act.name || act.interface || "USB Ethernet")) {
+        ifaceNameEl.textContent = act.name || act.interface || "USB Ethernet";
+      }
+      if (macIpEl && macIpEl.textContent !== (act.ip || "--")) {
+        macIpEl.textContent = act.ip || "--";
+      }
+      if (gatewayEl && gatewayEl.textContent !== (res.default_gateway || act.gateway || "--")) {
+        gatewayEl.textContent = res.default_gateway || act.gateway || "--";
+      }
       if (latencyBadge) {
-        latencyBadge.textContent = res.ping_ms ? `⚡ Latency: ${res.ping_ms} ms` : `⚡ Wired USB Link`;
+        const latText = res.ping_ms ? `⚡ Latency: ${res.ping_ms} ms` : `⚡ Wired USB Link`;
+        if (latencyBadge.textContent !== latText) latencyBadge.textContent = latText;
       }
 
       if (requestBtn) {
         requestBtn.className = "btn btn-primary btn-tether-main";
-        requestBtn.innerHTML = `<span>🔌 Disconnect Mobile Internet</span><span class="btn-spinner"></span>`;
+        const newHtml = `<span>🔌 Disconnect Mobile Internet</span><span class="btn-spinner"></span>`;
+        if (requestBtn.innerHTML !== newHtml) requestBtn.innerHTML = newHtml;
       }
 
       if (isManual) {
-        Toast.success(`🟢 Wired phone internet is active! Mac IP: ${act.ip || ''}`);
+        Toast.success(`🟢 Wired phone internet is active!${act.ip ? ` Mac IP: ${act.ip}` : ''}`);
       }
     } else {
       if (wasTethered) {
@@ -3180,10 +3236,16 @@ async function refreshTetheringAndDevices(isManual = false) {
         if (requestBanner) requestBanner.classList.add("hidden");
         if (requestBtn) {
           requestBtn.className = "btn btn-primary btn-tether-main";
-          const btnLabel = state.tetherPlatform === "ios"
-            ? "⚡ Connect iPhone Internet via USB"
-            : "⚡ Connect Mobile Internet (USB)";
-          requestBtn.innerHTML = `<span>${btnLabel}</span><span class="btn-spinner"></span>`;
+          let btnLabel;
+          if (state.hasBeenTetheredOnce || wasTethered) {
+            btnLabel = "⚡ Reconnect Mobile Internet (USB)";
+          } else {
+            btnLabel = state.tetherPlatform === "ios"
+              ? "⚡ Connect iPhone Internet via USB"
+              : "⚡ Connect Mobile Internet (USB)";
+          }
+          const newHtml = `<span>${btnLabel}</span><span class="btn-spinner"></span>`;
+          if (requestBtn.innerHTML !== newHtml) requestBtn.innerHTML = newHtml;
         }
       }
 
@@ -3202,7 +3264,7 @@ async function refreshTetheringAndDevices(isManual = false) {
       Toast.error("Failed to check USB tethering status.");
     }
   } finally {
-    if (refreshBtn) refreshBtn.classList.remove("loading");
+    if (isManual && refreshBtn) refreshBtn.classList.remove("loading");
   }
 }
 
@@ -3217,8 +3279,9 @@ async function disconnectPhoneInternet() {
   try {
     const res = await fetchJSON("/api/usb/tether/disconnect", { method: "POST" });
     if (res && res.ok) {
-      Toast.success("🔌 Mobile internet disconnected. Mac normal network restored.");
+      Toast.info("🔌 Mobile internet disconnected. Click 'Reconnect' whenever you want to connect again.");
       state.isTethered = false;
+      state.hasBeenTetheredOnce = true;
       await refreshTetheringAndDevices();
     } else {
       Toast.error(res?.error || "Could not disconnect mobile internet.");
@@ -3374,8 +3437,6 @@ async function runTetherSpeedTest() {
   if (speedBox) speedBox.classList.remove("hidden");
   if (speedVal) speedVal.textContent = "Testing...";
   if (speedPing) speedPing.textContent = "...";
-
-  Toast.info("🚀 Measuring live download speed & ping over phone link...");
 
   try {
     const res = await fetchJSON("/api/usb/tether/speedtest", { method: "POST" }, 12000);
@@ -3812,10 +3873,16 @@ window.addEventListener("DOMContentLoaded", () => {
   if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => refreshTetheringAndDevices(true));
 
   const tetherTabAndroid = byId("tetherTabAndroid");
-  if (tetherTabAndroid) tetherTabAndroid.addEventListener("click", () => switchTetherPlatform("android"));
+  if (tetherTabAndroid) tetherTabAndroid.addEventListener("click", () => {
+    state.userSelectedPlatform = "android";
+    switchTetherPlatform("android");
+  });
 
   const tetherTabIos = byId("tetherTabIos");
-  if (tetherTabIos) tetherTabIos.addEventListener("click", () => switchTetherPlatform("ios"));
+  if (tetherTabIos) tetherTabIos.addEventListener("click", () => {
+    state.userSelectedPlatform = "ios";
+    switchTetherPlatform("ios");
+  });
 
   const openTetherSettingsDirectBtn = byId("openTetherSettingsDirectBtn");
   if (openTetherSettingsDirectBtn) {
@@ -3855,26 +3922,6 @@ window.addEventListener("DOMContentLoaded", () => {
     copyTetherkitCmdBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       window.copyToClipboard("brew install XiaoMiku01/tap/tetherkit", "📋 Copied: brew install XiaoMiku01/tap/tetherkit");
-    });
-  }
-
-  // Auto-Connect on Wire Connection Toggle Listener
-  const tetherAutoConnectToggle = byId("tetherAutoConnectToggle");
-  if (tetherAutoConnectToggle) {
-    tetherAutoConnectToggle.addEventListener("change", async () => {
-      const enabled = tetherAutoConnectToggle.checked;
-      try {
-        const res = await fetchJSON("/api/usb/tether/auto-connect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        });
-        if (res && res.ok) {
-          Toast.info(enabled ? "⚡ Auto-connect on USB wire connection enabled" : "Auto-connect disabled");
-        }
-      } catch (err) {
-        console.debug("Failed saving auto-connect setting:", err);
-      }
     });
   }
 

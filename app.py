@@ -643,15 +643,18 @@ def usb_android_send():
         return jsonify({"ok": False, "error": "No files selected to send."}), 400
 
     outbox_files = {f["file_id"]: f for f in transfer_manager.list_outbox()}
-    file_paths = []
+    file_items = []
     for fid in file_ids:
         if fid in outbox_files:
-            file_paths.append(Path(outbox_files[fid]["stored_path"]))
+            file_items.append({
+                "path": Path(outbox_files[fid]["stored_path"]),
+                "name": outbox_files[fid]["name"],
+            })
 
-    if not file_paths:
+    if not file_items:
         return jsonify({"ok": False, "error": "Selected files are no longer available in Outbox."}), 404
 
-    res = usb_manager.send_files_to_android(serial, file_paths, target_dir)
+    res = usb_manager.send_files_to_android(serial, file_items, target_dir)
     return jsonify(res)
 
 

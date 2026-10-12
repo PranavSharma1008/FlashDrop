@@ -3028,11 +3028,22 @@ async function refreshTetheringAndDevices(isManual = false) {
     updateTetherDeviceDisplay();
 
     // Check tethering status
+    const wasTethered = state.isTethered;
     state.isTethered = Boolean(res.is_tethered);
     const disconnectBtn = byId("disconnectTetherBtn");
     const quickAppsBar = byId("tetherQuickAppsBar");
 
+    // Sync Auto-Connect toggle if present
+    const autoConnectToggle = byId("tetherAutoConnectToggle");
+    if (autoConnectToggle && res.auto_connect !== undefined && document.activeElement !== autoConnectToggle) {
+      autoConnectToggle.checked = Boolean(res.auto_connect);
+    }
+
     if (res.is_tethered) {
+      if (!wasTethered && res.auto_connected) {
+        Toast.success("⚡ USB Wire Connected! Full mobile internet active on Mac for all apps & browsers.");
+        playSuccessChime();
+      }
       if (tetherPollInterval) {
         clearInterval(tetherPollInterval);
         tetherPollInterval = null;
@@ -3041,7 +3052,7 @@ async function refreshTetheringAndDevices(isManual = false) {
 
       const act = res.active_interface || {};
       const activeBadge = byId("tetherActiveBadge");
-      const wifiOffNotice = byId("tetherWifiOffNotice");
+      const fullAccessNotice = byId("tetherFullAccessNotice");
 
       if (act.mode === "tetherkit") {
         if (activeBadge) activeBadge.textContent = "🟢 WIRED ETHERNET (TETHERKIT)";
@@ -3051,16 +3062,12 @@ async function refreshTetheringAndDevices(isManual = false) {
         if (statusBadge) statusBadge.textContent = "Active (Wired 5G)";
       } else {
         // usb_tunnel
-        if (activeBadge) activeBadge.textContent = "🟢 WIRED USB TUNNEL (PORT 10808)";
-        if (statusBadge) statusBadge.textContent = res.has_wifi ? "Active (USB 5G)" : "Active (USB Tunnel)";
+        if (activeBadge) activeBadge.textContent = "🟢 WIRED USB TUNNEL (FULL MAC ACCESS)";
+        if (statusBadge) statusBadge.textContent = "Active (Wired Internet)";
       }
 
-      if (wifiOffNotice) {
-        if (!res.has_wifi && act.mode === "usb_tunnel") {
-          wifiOffNotice.classList.remove("hidden");
-        } else {
-          wifiOffNotice.classList.add("hidden");
-        }
+      if (fullAccessNotice) {
+        fullAccessNotice.classList.remove("hidden");
       }
 
       if (requestBanner) requestBanner.classList.add("hidden");
@@ -3084,6 +3091,9 @@ async function refreshTetheringAndDevices(isManual = false) {
         Toast.success(`🟢 Wired phone internet is active! Mac IP: ${act.ip || ''}`);
       }
     } else {
+      if (wasTethered) {
+        Toast.info("🔌 USB cable unplugged. Normal Mac network settings restored.");
+      }
       if (activeDashboard) activeDashboard.classList.add("hidden");
       if (quickAppsBar) quickAppsBar.classList.add("hidden");
       if (disconnectBtn) disconnectBtn.classList.add("hidden");
@@ -3856,11 +3866,31 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Initial check of tethering status and periodic status check
+  // Auto-Connect on Wire Connection Toggle Listener
+  const tetherAutoConnectToggle = byId("tetherAutoConnectToggle");
+  if (tetherAutoConnectToggle) {
+    tetherAutoConnectToggle.addEventListener("change", async () => {
+      const enabled = tetherAutoConnectToggle.checked;
+      try {
+        const res = await fetchJSON("/api/usb/tether/auto-connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled }),
+        });
+        if (res && res.ok) {
+          Toast.info(enabled ? "⚡ Auto-connect on USB wire connection enabled" : "Auto-connect disabled");
+        }
+      } catch (err) {
+        console.debug("Failed saving auto-connect setting:", err);
+      }
+    });
+  }
+
+  // Initial check of tethering status and periodic status check (fast 3s polling for immediate plug & play response)
   refreshTetheringAndDevices();
   setInterval(() => {
     refreshTetheringAndDevices();
-  }, 7000);
+  }, 3000);
 
   // Background USB Device Scanner every 6 seconds if in USB mode
   setInterval(() => {

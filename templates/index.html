@@ -439,6 +439,21 @@
               </button>
             </div>
 
+            <!-- Auto-Connect on Wire Connection Switch -->
+            <div class="tether-autoconnect-bar" style="margin-bottom: 12px; padding: 10px 14px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 1.25rem;">⚡</span>
+                <div>
+                  <strong style="font-size: 0.88rem; color: #f4f4f5; display: block;">Auto-Connect on USB Wire Connection</strong>
+                  <span style="font-size: 0.76rem; color: #a1a1aa;">Route full internet to Mac immediately when USB cable is plugged in</span>
+                </div>
+              </div>
+              <label class="switch" style="position: relative; display: inline-block; width: 44px; height: 24px; margin: 0; flex-shrink: 0;">
+                <input type="checkbox" id="tetherAutoConnectToggle" checked>
+                <span class="slider"></span>
+              </label>
+            </div>
+
             <!-- Device & Network Info Box -->
             <div class="tether-device-box">
               <div class="tether-device-row">
@@ -511,14 +526,14 @@
                   </div>
                 </div>
 
-                <!-- Wi-Fi Off Browser Notice -->
-                <div id="tetherWifiOffNotice" class="tether-wifi-off-notice hidden" style="margin-top: 12px; padding: 10px 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; font-size: 0.8rem; color: #fbbf24; line-height: 1.45;">
-                  <span>⚡ <strong>Wi-Fi is OFF:</strong> macOS blocks default browser tabs when all network cards are down. Click <strong>"▶️ YouTube"</strong> below to open Brave/Chrome routed directly over the USB cable!</span>
+                <!-- Full Mac Internet Active Notice -->
+                <div id="tetherFullAccessNotice" class="tether-full-access-notice" style="margin-top: 12px; padding: 10px 14px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; font-size: 0.82rem; color: #34d399; line-height: 1.45;">
+                  <span>⚡ <strong>Full Mac Internet Active:</strong> All apps, browsers (Safari, Chrome, Brave, Firefox), YouTube, terminal, and streaming now have direct internet access through your phone's USB wire.</span>
                 </div>
 
                 <!-- Quick App Launchers when Connected -->
                 <div id="tetherQuickAppsBar" class="tether-quick-apps hidden" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                  <span style="font-size: 0.8rem; color: #a1a1aa;">🚀 Open via USB Cable:</span>
+                  <span style="font-size: 0.8rem; color: #a1a1aa;">🚀 Quick Launch:</span>
                   <div style="display: flex; gap: 8px;">
                     <button id="openYoutubeTunnelBtn" type="button" class="btn btn-secondary btn-xs" style="display: inline-flex; align-items: center; gap: 5px; color: #f43f5e; font-weight: 600; cursor: pointer;">
                       <span>▶️</span> YouTube

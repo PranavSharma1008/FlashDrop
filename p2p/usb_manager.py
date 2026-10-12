@@ -9,6 +9,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -34,6 +35,10 @@ class USBManager:
         self._original_service_order: Optional[List[str]] = None
         self._cached_android_devices: List[Dict[str, Any]] = []
         self._last_android_detect_time: float = 0.0
+        self._auto_connect_enabled: bool = True
+        self._auto_connect_running: bool = False
+        self._auto_connect_thread: Optional[threading.Thread] = None
+        self._last_auto_connected_serial: str = ""
 
         # Register cleanup on process exit
         try:
@@ -47,6 +52,12 @@ class USBManager:
                 self.disable_macos_proxies()
         except Exception:
             pass
+
+        # Start background auto-connect monitor for plug-and-play USB internet
+        try:
+            self.start_auto_connect_monitor()
+        except Exception as e:
+            logger.debug("Failed starting auto-connect monitor: %s", e)
 
     def find_adb_path(self) -> Optional[str]:
         """Locates the ADB executable on the host system."""
@@ -577,69 +588,101 @@ class USBManager:
             return []
 
     def enable_macos_proxies(self, port: int = PROXY_PORT) -> bool:
-        """Enables system SOCKS5, HTTP, and HTTPS proxies on macOS network services."""
-        # Ensure persistent FlashDrop USB Tunnel loopback service exists and is enabled
+        """Enables full system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services.
+        Routes all macOS applications, browsers, streaming, and CLI traffic through the phone USB tunnel."""
+        # Ensure Wi-Fi interface power is ON so macOS network stack is active
         try:
-            subprocess.run(["networksetup", "-createnetworkservice", "FlashDrop USB Tunnel", "lo0"], capture_output=True, timeout=2, check=False)
-            subprocess.run(["networksetup", "-setnetworkserviceenabled", "FlashDrop USB Tunnel", "on"], capture_output=True, timeout=2, check=False)
-            subprocess.run(["networksetup", "-setmanual", "FlashDrop USB Tunnel", "127.0.0.2", "255.255.255.0", "127.0.0.1"], capture_output=True, timeout=2, check=False)
-            subprocess.run(["networksetup", "-setdnsservers", "FlashDrop USB Tunnel", "1.1.1.1", "8.8.8.8"], capture_output=True, timeout=2, check=False)
+            subprocess.run(["networksetup", "-setairportpower", "en0", "on"], capture_output=True, timeout=2, check=False)
         except Exception:
             pass
 
-        # Save original order if not already saved
-        if not getattr(self, "_original_service_order", None):
-            self._original_service_order = self._get_service_order()
-
-        # Promote FlashDrop USB Tunnel to primary in service order so macOS treats lo0 as active network interface even if Wi-Fi is off
+        # Disable any legacy loopback service
         try:
-            current_order = self._get_service_order()
-            if "FlashDrop USB Tunnel" in current_order:
-                new_order = ["FlashDrop USB Tunnel"] + [s for s in current_order if s != "FlashDrop USB Tunnel"]
-                subprocess.run(["networksetup", "-ordernetworkservices", *new_order], capture_output=True, timeout=3, check=False)
+            subprocess.run(["networksetup", "-setnetworkserviceenabled", "FlashDrop USB Tunnel", "off"], capture_output=True, timeout=2, check=False)
         except Exception:
             pass
 
         services = self.get_macos_network_services()
-        if "FlashDrop USB Tunnel" not in services:
-            services.append("FlashDrop USB Tunnel")
+        # Filter out disabled or loopback services
+        services = [s for s in services if s != "FlashDrop USB Tunnel"]
+        if not services:
+            services = ["Wi-Fi"]
 
+        pac_url = f"http://127.0.0.1:{port}/proxy.pac"
         success = False
         for svc in services:
             try:
-                # SOCKS5 proxy (routes all TCP apps, Chrome, Safari, YouTube)
-                subprocess.run(["networksetup", "-setsocksfirewallproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
-                # HTTP proxy
-                subprocess.run(["networksetup", "-setwebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setwebproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
-                # HTTPS proxy
-                subprocess.run(["networksetup", "-setsecurewebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
+                # 1. HTTP Web Proxy
+                subprocess.run(["networksetup", "-setwebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setwebproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+
+                # 2. HTTPS / Secure Web Proxy (YouTube, Google, TLS streaming)
+                subprocess.run(["networksetup", "-setsecurewebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+
+                # 3. SOCKS5 Firewall Proxy (All TCP apps, Safari, Chrome, Edge)
+                subprocess.run(["networksetup", "-setsocksfirewallproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+
+                # 4. Proxy Auto-Config (PAC) (Automatic URL routing and local domain bypass)
+                subprocess.run(["networksetup", "-setautoproxyurl", svc, pac_url], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setautoproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+
+                # 5. Localhost Bypass (ensures FlashDrop localhost:5001 is directly accessible)
+                subprocess.run(
+                    ["networksetup", "-setproxybypassdomains", svc, "*.local", "169.254/16", "127.0.0.1", "localhost"],
+                    capture_output=True,
+                    timeout=2,
+                    check=False,
+                )
                 success = True
             except Exception as e:
                 logger.debug("Failed enabling proxy on %s: %s", svc, e)
+
+        # Set environment variables for CLI and terminal tools
+        proxy_url = f"http://127.0.0.1:{port}"
+        socks_url = f"socks5h://127.0.0.1:{port}"
+        for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+            os.environ[var] = proxy_url
+        for var in ("all_proxy", "ALL_PROXY"):
+            os.environ[var] = socks_url
+
+        try:
+            env_file = Path.home() / ".flashdrop_proxy.env"
+            env_content = (
+                f"export http_proxy={proxy_url}\n"
+                f"export https_proxy={proxy_url}\n"
+                f"export all_proxy={socks_url}\n"
+                f"export HTTP_PROXY={proxy_url}\n"
+                f"export HTTPS_PROXY={proxy_url}\n"
+                f"export ALL_PROXY={socks_url}\n"
+            )
+            env_file.write_text(env_content, encoding="utf-8")
+        except Exception:
+            pass
+
         return success
 
     def disable_macos_proxies(self) -> bool:
-        """Disables system SOCKS5, HTTP, and HTTPS proxies on macOS network services."""
+        """Disables system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services."""
         services = self.get_macos_network_services()
-        if "FlashDrop USB Tunnel" not in services:
-            services.append("FlashDrop USB Tunnel")
-
         for svc in services:
             try:
                 subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
                 subprocess.run(["networksetup", "-setwebproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
                 subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
+                subprocess.run(["networksetup", "-setautoproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
             except Exception as e:
                 logger.debug("Failed disabling proxy on %s: %s", svc, e)
 
-        # Restore original service order
+        # Clear process environment variables
+        for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            os.environ.pop(var, None)
+
         try:
-            if getattr(self, "_original_service_order", None):
-                subprocess.run(["networksetup", "-ordernetworkservices", *self._original_service_order], capture_output=True, timeout=3, check=False)
-                self._original_service_order = None
+            env_file = Path.home() / ".flashdrop_proxy.env"
+            if env_file.exists():
+                env_file.unlink()
         except Exception:
             pass
 
@@ -652,10 +695,19 @@ class USBManager:
 
     def is_macos_proxy_enabled(self, port: int = PROXY_PORT) -> bool:
         """Checks whether macOS has active proxy pointing to the USB proxy port."""
-        for svc in ["Wi-Fi", "FlashDrop USB Tunnel"]:
+        services = self.get_macos_network_services()
+        for svc in services:
+            if svc == "FlashDrop USB Tunnel":
+                continue
             try:
-                res = subprocess.run(["networksetup", "-getsocksfirewallproxy", svc], capture_output=True, text=True, timeout=1.5, check=False)
-                if "Enabled: Yes" in res.stdout and str(port) in res.stdout:
+                res_socks = subprocess.run(["networksetup", "-getsocksfirewallproxy", svc], capture_output=True, text=True, timeout=1.5, check=False)
+                if "Enabled: Yes" in res_socks.stdout and str(port) in res_socks.stdout:
+                    return True
+                res_web = subprocess.run(["networksetup", "-getwebproxy", svc], capture_output=True, text=True, timeout=1.5, check=False)
+                if "Enabled: Yes" in res_web.stdout and str(port) in res_web.stdout:
+                    return True
+                res_auto = subprocess.run(["networksetup", "-getautoproxyurl", svc], capture_output=True, text=True, timeout=1.5, check=False)
+                if "Enabled: Yes" in res_auto.stdout and str(port) in res_auto.stdout:
                     return True
             except Exception:
                 pass
@@ -712,8 +764,8 @@ class USBManager:
         }
 
     def launch_proxied_browser(self, url: str = "https://www.youtube.com") -> Dict[str, Any]:
-        """Launches Brave Browser or Google Chrome configured directly to use FlashDrop USB tunnel proxy.
-        This guarantees YouTube and web browsing over the USB cable even when macOS Wi-Fi is completely turned off."""
+        """Convenience launcher for Brave, Chrome, or default browser routed through USB wire.
+        Note: Entire macOS system, all browsers, and apps already have full internet access automatically."""
         port = self.PROXY_PORT
         clean_url = url.strip() or "https://www.youtube.com"
         proxy_arg = f"--proxy-server=http://127.0.0.1:{port};https=127.0.0.1:{port}"
@@ -754,7 +806,7 @@ class USBManager:
             "browser": browser_name or launched,
             "url": clean_url,
             "port": port,
-            "message": f"Opened {browser_name or 'browser'} routed directly through USB cable to Android phone!",
+            "message": f"Opened {browser_name or 'browser'} over USB wired internet!",
         }
 
     # =========================================================================
@@ -838,11 +890,26 @@ class USBManager:
         # 6. Enable macOS system proxies
         self.enable_macos_proxies(port)
 
-        # 7. Also wake phone screen and open Tethering Settings as bonus
+        # 7. Also wake phone screen, open Tethering Settings, and attempt native USB tether trigger
         try:
             subprocess.run([adb, "-s", serial, "shell", "input", "keyevent", "224"], capture_output=True, timeout=2, check=False)
             subprocess.run([adb, "-s", serial, "shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=2, check=False)
+            # Try native Android USB tether commands
+            subprocess.run([adb, "-s", serial, "shell", "svc", "usb", "setFunctions", "rndis,adb"], capture_output=True, timeout=2, check=False)
+            subprocess.run([adb, "-s", serial, "shell", "cmd", "connectivity", "tether", "start-tethering", "usb"], capture_output=True, timeout=2, check=False)
+            # Open settings screen as visual prompt
             subprocess.run([adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS", "-f", "0x10000000"], capture_output=True, timeout=3, check=False)
+        except Exception:
+            pass
+
+        # 7b. If TetherKit is installed on macOS, launch it in background for native USB Ethernet
+        try:
+            tetherkit_status = self.check_tetherkit_status()
+            if tetherkit_status.get("installed") and not tetherkit_status.get("active"):
+                for app_path in ["/opt/homebrew/opt/tetherkit/TetherKit.app", "/Applications/TetherKit.app"]:
+                    if os.path.exists(app_path):
+                        subprocess.Popen(["open", "-g", app_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        break
         except Exception:
             pass
 
@@ -898,6 +965,58 @@ class USBManager:
             "is_tethered": False,
             "message": "Mobile internet disconnected. Normal network settings restored.",
         }
+
+    def start_auto_connect_monitor(self):
+        """Starts a background daemon thread that detects when a USB wire is connected or disconnected."""
+        if self._auto_connect_running:
+            return
+        self._auto_connect_running = True
+
+        def _worker():
+            while self._auto_connect_running:
+                try:
+                    if self._auto_connect_enabled:
+                        self._poll_auto_connect()
+                except Exception as e:
+                    logger.debug("Auto connect poll error: %s", e)
+                time.sleep(2.0)
+
+        self._auto_connect_thread = threading.Thread(target=_worker, name="FlashDrop-USB-AutoConnect", daemon=True)
+        self._auto_connect_thread.start()
+
+    def _poll_auto_connect(self):
+        """Checks for newly connected USB phone and auto-starts internet bridge, or auto-disconnects on unplug."""
+        android_devs = self.get_android_devices()
+        ios_devs = self.get_ios_devices()
+
+        ready_android = [d for d in android_devs if d.get("state") == "ready" and d.get("connection_type") == "usb"]
+        ready_ios = [d for d in ios_devs if d.get("state") == "ready"]
+
+        # Case 1: Android phone plugged in over USB
+        if ready_android:
+            target_serial = ready_android[0]["serial"]
+            if not self._tunnel_active and not self.is_macos_proxy_enabled(self.PROXY_PORT):
+                logger.info("⚡ USB wire detected: %s. Auto-connecting wired internet to Mac...", target_serial)
+                res = self.start_android_usb_internet_bridge(target_serial)
+                if res.get("ok"):
+                    self._last_auto_connected_serial = target_serial
+                    logger.info("✅ Auto-connected wired mobile internet from phone %s!", target_serial)
+
+        # Case 2: Wire unplugged (no USB devices connected, but tunnel was active)
+        if not ready_android and not ready_ios:
+            if self._tunnel_active or (self.is_macos_proxy_enabled(self.PROXY_PORT) and not self.check_proxy_daemon_alive(self.PROXY_PORT)):
+                logger.info("🔌 USB wire unplugged. Automatically restoring Mac network settings...")
+                self.disconnect_usb_internet()
+                self._last_auto_connected_serial = ""
+
+    def get_auto_connect(self) -> bool:
+        """Returns whether auto-connect on USB wire connection is enabled."""
+        return self._auto_connect_enabled
+
+    def set_auto_connect(self, enabled: bool) -> bool:
+        """Enables or disables auto-connect on USB wire connection."""
+        self._auto_connect_enabled = bool(enabled)
+        return self._auto_connect_enabled
 
     def request_usb_tethering(self, serial: str = "", platform: str = "android") -> Dict[str, Any]:
         """Sends a connection request to initiate wired USB internet sharing on Android or iPhone."""
@@ -1140,7 +1259,7 @@ class USBManager:
 
             tetherkit_status = self.check_tetherkit_status()
             has_wifi = bool(wifi_ip)
-            is_offline = (not has_wifi) and (not is_tethered or (active_info and active_info.get("mode") == "usb_tunnel"))
+            is_offline = (not has_wifi) and (not is_tethered)
 
             return {
                 "ok": True,
@@ -1158,6 +1277,8 @@ class USBManager:
                 "ios_devices": ios_devs,
                 "all_devices": all_devs,
                 "detected_device": primary_dev,
+                "auto_connect": self._auto_connect_enabled,
+                "auto_connected": bool(self._last_auto_connected_serial and self._tunnel_active),
             }
         except Exception as e:
             logger.error("get_tethering_status error: %s", e)

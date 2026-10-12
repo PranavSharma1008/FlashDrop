@@ -768,6 +768,17 @@ def usb_tether_speedtest():
     return jsonify(res)
 
 
+@app.route("/api/usb/tether/auto-connect", methods=["GET", "POST"])
+def usb_tether_auto_connect():
+    """Gets or sets the auto-connect preference for wired USB mobile internet."""
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        enabled = bool(data.get("enabled", True))
+        usb_manager.set_auto_connect(enabled)
+        return jsonify({"ok": True, "auto_connect": enabled})
+    return jsonify({"ok": True, "auto_connect": usb_manager.get_auto_connect()})
+
+
 @app.post("/api/usb/tether/launch-browser")
 def usb_tether_launch_browser():
     """Launches local browser (Brave/Chrome) routed directly through USB proxy tunnel."""

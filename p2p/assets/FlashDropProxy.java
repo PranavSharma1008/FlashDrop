@@ -7,6 +7,7 @@ public class FlashDropProxy {
     private static final ExecutorService pool = Executors.newCachedThreadPool();
     private static volatile boolean running = true;
     private static ServerSocket serverSocket = null;
+    private static int serverPort = 10808;
 
     public static void main(String[] args) {
         int port = 10808;
@@ -15,6 +16,7 @@ public class FlashDropProxy {
                 port = Integer.parseInt(args[0]);
             } catch (Exception ignored) {}
         }
+        serverPort = port;
 
         try {
             serverSocket = new ServerSocket();
@@ -231,6 +233,21 @@ public class FlashDropProxy {
             return;
         }
 
+        if (requestLine.startsWith("GET /proxy.pac")) {
+            String pac = "function FindProxyForURL(url, host) {\n"
+                       + "  if (isPlainHostName(host) || shExpMatch(host, \"*.local\") || shExpMatch(host, \"127.*\") || shExpMatch(host, \"10.*\") || shExpMatch(host, \"172.16.*\") || shExpMatch(host, \"192.168.*\") || host === \"localhost\") {\n"
+                       + "    return \"DIRECT\";\n"
+                       + "  }\n"
+                       + "  return \"PROXY 127.0.0.1:" + serverPort + "; SOCKS5 127.0.0.1:" + serverPort + "; DIRECT\";\n"
+                       + "}\n";
+            byte[] body = pac.getBytes("UTF-8");
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+            out.write(body);
+            out.flush();
+            client.close();
+            return;
+        }
+
         if (requestLine.startsWith("GET /flashdrop-stop")) {
             byte[] body = "STOPPING".getBytes("UTF-8");
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
@@ -338,7 +355,7 @@ public class FlashDropProxy {
         });
     }
 
-    private static void transfer(InputStream in, OutputStream out, Socket s1, Socket s2) {
+    private static void transfer(InputStream in, OutputStream out, Socket sIn, Socket sOut) {
         byte[] buf = new byte[BUFFER_SIZE];
         try {
             int n;
@@ -348,8 +365,17 @@ public class FlashDropProxy {
             }
         } catch (Exception ignored) {
         } finally {
-            try { s1.close(); } catch (Exception ignored) {}
-            try { s2.close(); } catch (Exception ignored) {}
+            try {
+                if (!sOut.isOutputShutdown()) {
+                    sOut.shutdownOutput();
+                }
+            } catch (Exception ignored) {}
+            try {
+                if ((sIn.isInputShutdown() && sOut.isOutputShutdown()) || sIn.isClosed() || sOut.isClosed()) {
+                    sIn.close();
+                    sOut.close();
+                }
+            } catch (Exception ignored) {}
         }
     }
 }

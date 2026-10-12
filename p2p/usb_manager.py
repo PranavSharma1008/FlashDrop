@@ -43,6 +43,8 @@ class USBManager:
         self._auto_connect_lock = threading.Lock()
         self._disconnect_grace_count: int = 0
         self._feature_enabled: bool = True
+        self._android_transfers: Dict[str, Dict[str, Any]] = {}
+        self._android_transfers_lock = threading.Lock()
 
         # Register cleanup on process exit
         try:
@@ -185,20 +187,138 @@ class USBManager:
             logger.warning("Failed to list Android devices: %s", e)
             return self._cached_android_devices if (time.time() - self._last_android_detect_time < 5.0) else []
 
-    def send_files_to_android(
+    def start_android_transfer(
         self,
         serial: str,
-        file_paths: Any,
+        file_items: Any,
         target_dir: str = "/sdcard/Download",
-    ) -> Dict[str, Any]:
-        """Pushes local files from Mac to the connected Android device via ADB."""
-        adb = self.find_adb_path()
-        if not adb:
-            return {"ok": False, "error": "ADB is not available on this system."}
-
+    ) -> str:
+        """Starts an asynchronous USB file transfer job to Android and tracks real-time byte progress."""
+        transfer_id = f"usb_{int(time.time())}_{os.urandom(3).hex()}"
         target_dir = target_dir.strip() or "/sdcard/Download"
 
-        # Ensure target directory exists on device
+        total_bytes = 0
+        items_normalized = []
+        for item in file_items:
+            if isinstance(item, dict):
+                fpath = Path(item["path"])
+                dest_name = str(item.get("name") or fpath.name)
+            else:
+                fpath = Path(item)
+                dest_name = fpath.name
+
+            fsize = fpath.stat().st_size if fpath.exists() and fpath.is_file() else 0
+            total_bytes += fsize
+            items_normalized.append({
+                "path": fpath,
+                "name": dest_name,
+                "size": fsize,
+            })
+
+        t_state = {
+            "transfer_id": transfer_id,
+            "serial": serial,
+            "target_dir": target_dir,
+            "status": "running",
+            "total_files": len(items_normalized),
+            "transferred_count": 0,
+            "failed_count": 0,
+            "current_file_index": 1,
+            "current_file_name": items_normalized[0]["name"] if items_normalized else "",
+            "bytes_transferred": 0,
+            "total_bytes": total_bytes,
+            "speed_mbps": 0.0,
+            "eta_seconds": 0,
+            "pct": 0.0,
+            "transferred": [],
+            "failed": [],
+            "error": None,
+            "cancelled": False,
+            "start_time": time.time(),
+            "_proc": None,
+            "_dest_path": "",
+        }
+
+        with self._android_transfers_lock:
+            self._android_transfers[transfer_id] = t_state
+
+        thread = threading.Thread(
+            target=self._run_android_transfer,
+            args=(transfer_id, serial, items_normalized, target_dir, total_bytes),
+            daemon=True,
+        )
+        thread.start()
+        return transfer_id
+
+    def get_android_transfer_progress(self, transfer_id: str) -> Dict[str, Any]:
+        with self._android_transfers_lock:
+            t = self._android_transfers.get(transfer_id)
+            if not t:
+                return {"ok": False, "error": "Transfer not found."}
+            return {
+                "ok": True,
+                "transfer": {
+                    "transfer_id": t["transfer_id"],
+                    "status": t["status"],
+                    "total_files": t["total_files"],
+                    "transferred_count": t["transferred_count"],
+                    "failed_count": t["failed_count"],
+                    "current_file_index": t["current_file_index"],
+                    "current_file_name": t["current_file_name"],
+                    "bytes_transferred": t["bytes_transferred"],
+                    "total_bytes": t["total_bytes"],
+                    "speed_mbps": t["speed_mbps"],
+                    "eta_seconds": t["eta_seconds"],
+                    "pct": t["pct"],
+                    "target_dir": t["target_dir"],
+                    "transferred": t["transferred"],
+                    "failed": t["failed"],
+                    "error": t["error"],
+                }
+            }
+
+    def cancel_android_transfer(self, transfer_id: str) -> bool:
+        with self._android_transfers_lock:
+            t = self._android_transfers.get(transfer_id)
+            if not t or t["status"] != "running":
+                return False
+            t["cancelled"] = True
+            proc = t.get("_proc")
+            serial = t.get("serial", "")
+            dest_path = t.get("_dest_path", "")
+            if proc:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            t["status"] = "cancelled"
+
+        if serial and dest_path:
+            adb = self.find_adb_path()
+            if adb:
+                try:
+                    subprocess.run([adb, "-s", serial, "shell", f"rm -f '{dest_path}'"], capture_output=True, timeout=5, check=False)
+                except Exception:
+                    pass
+        return True
+
+    def _run_android_transfer(
+        self,
+        transfer_id: str,
+        serial: str,
+        items: List[Dict[str, Any]],
+        target_dir: str,
+        total_bytes: int,
+    ):
+        adb = self.find_adb_path()
+        if not adb:
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["status"] = "failed"
+                    t["error"] = "ADB is not available on this system."
+            return
+
         try:
             subprocess.run(
                 [adb, "-s", serial, "shell", f"mkdir -p '{target_dir}'"],
@@ -210,75 +330,174 @@ class USBManager:
         except Exception as e:
             logger.debug("Failed creating target directory: %s", e)
 
-        transferred = []
-        failed = []
-        total_bytes = 0
         start_time = time.time()
+        prev_completed_bytes = 0
 
-        for item in file_paths:
-            if isinstance(item, dict):
-                fpath = Path(item["path"])
-                dest_name = str(item.get("name") or fpath.name)
-            else:
-                fpath = Path(item)
-                dest_name = fpath.name
+        for idx, item in enumerate(items):
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if not t or t.get("cancelled"):
+                    return
+                t["current_file_index"] = idx + 1
+                t["current_file_name"] = item["name"]
 
-            if not fpath.exists() or not fpath.is_file():
-                failed.append({"file": dest_name, "error": "File does not exist on Mac."})
-                continue
-
-            fsize = fpath.stat().st_size
+            fpath: Path = item["path"]
+            dest_name = item["name"]
+            fsize = item["size"]
             dest_file_path = f"{target_dir.rstrip('/')}/{dest_name}"
 
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["_dest_path"] = dest_file_path
+
+            if not fpath.exists() or not fpath.is_file():
+                with self._android_transfers_lock:
+                    t = self._android_transfers.get(transfer_id)
+                    if t:
+                        t["failed_count"] += 1
+                        t["failed"].append({"file": dest_name, "error": "File does not exist on Mac."})
+                continue
+
             try:
-                # Push file using adb push
-                push_res = subprocess.run(
+                proc = subprocess.Popen(
                     [adb, "-s", serial, "push", str(fpath), dest_file_path],
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
-                    timeout=120,
-                    check=False,
                 )
+                with self._android_transfers_lock:
+                    t = self._android_transfers.get(transfer_id)
+                    if t:
+                        t["_proc"] = proc
 
-                if push_res.returncode == 0:
-                    transferred.append({
-                        "name": dest_name,
-                        "size": fsize,
-                        "destination": dest_file_path,
-                    })
-                    total_bytes += fsize
+                # Monitor live bytes written while adb push is transferring
+                while proc.poll() is None:
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if not t or t.get("cancelled"):
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
+                            return
 
-                    # Trigger Android Media Scanner so Photos/Files apps show the file immediately
-                    subprocess.run(
-                        [
-                            adb, "-s", serial, "shell",
-                            f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://{dest_file_path}'"
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                        check=False,
-                    )
+                    try:
+                        res = subprocess.run(
+                            [adb, "-s", serial, "shell", f"stat -c %s '{dest_file_path}' 2>/dev/null"],
+                            capture_output=True,
+                            text=True,
+                            timeout=2,
+                            check=False,
+                        )
+                        out = res.stdout.strip()
+                        if out.isdigit():
+                            cur_file_bytes = min(int(out), fsize)
+                            bytes_now = prev_completed_bytes + cur_file_bytes
+                            elapsed = max(time.time() - start_time, 0.001)
+                            speed_bps = bytes_now / elapsed
+                            speed_mb = speed_bps / (1024 * 1024)
+                            rem_bytes = max(total_bytes - bytes_now, 0)
+                            eta = int(rem_bytes / speed_bps) if speed_bps > 0 else 0
+                            pct = min(99.0, (bytes_now / max(total_bytes, 1)) * 100.0)
+
+                            with self._android_transfers_lock:
+                                t = self._android_transfers.get(transfer_id)
+                                if t:
+                                    t["bytes_transferred"] = bytes_now
+                                    t["speed_mbps"] = round(speed_mb, 1)
+                                    t["eta_seconds"] = eta
+                                    t["pct"] = round(pct, 1)
+                    except Exception:
+                        pass
+
+                    time.sleep(0.35)
+
+                stdout, stderr = proc.communicate()
+                if proc.returncode == 0:
+                    prev_completed_bytes += fsize
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if t:
+                            t["transferred_count"] += 1
+                            t["bytes_transferred"] = prev_completed_bytes
+                            t["transferred"].append({
+                                "name": dest_name,
+                                "size": fsize,
+                                "destination": dest_file_path,
+                            })
+
+                    # Trigger Android Media Scanner
+                    try:
+                        subprocess.run(
+                            [
+                                adb, "-s", serial, "shell",
+                                f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://{dest_file_path}'"
+                            ],
+                            capture_output=True,
+                            timeout=5,
+                            check=False,
+                        )
+                    except Exception:
+                        pass
                 else:
-                    err_msg = push_res.stderr.strip() or push_res.stdout.strip() or "Transfer failed"
-                    failed.append({"file": fpath.name, "error": err_msg})
+                    err_msg = stderr.strip() or stdout.strip() or "Transfer failed"
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if t:
+                            t["failed_count"] += 1
+                            t["failed"].append({"file": dest_name, "error": err_msg})
             except Exception as e:
-                failed.append({"file": fpath.name, "error": str(e)})
+                with self._android_transfers_lock:
+                    t = self._android_transfers.get(transfer_id)
+                    if t:
+                        t["failed_count"] += 1
+                        t["failed"].append({"file": dest_name, "error": str(e)})
 
+        # Finalize transfer state
         elapsed = max(time.time() - start_time, 0.001)
-        speed_mbps = (total_bytes / (1024 * 1024)) / elapsed
+        speed_mbps = (prev_completed_bytes / (1024 * 1024)) / elapsed
+        with self._android_transfers_lock:
+            t = self._android_transfers.get(transfer_id)
+            if t and not t.get("cancelled"):
+                failed_count = t.get("failed_count", 0)
+                transferred_count = t.get("transferred_count", 0)
+                if failed_count == 0 or transferred_count > 0:
+                    t["status"] = "completed"
+                    t["pct"] = 100.0
+                    t["bytes_transferred"] = prev_completed_bytes
+                    t["speed_mbps"] = round(speed_mbps, 1)
+                    t["eta_seconds"] = 0
+                else:
+                    t["status"] = "failed"
+                    t["error"] = t["failed"][0]["error"] if t["failed"] else "Transfer failed"
 
-        return {
-            "ok": len(failed) == 0,
-            "transferred_count": len(transferred),
-            "failed_count": len(failed),
-            "transferred": transferred,
-            "failed": failed,
-            "total_bytes": total_bytes,
-            "elapsed_seconds": round(elapsed, 2),
-            "speed_mbps": round(speed_mbps, 2),
-            "target_dir": target_dir,
-        }
+    def send_files_to_android(
+        self,
+        serial: str,
+        file_paths: Any,
+        target_dir: str = "/sdcard/Download",
+    ) -> Dict[str, Any]:
+        """Synchronous wrapper for backward compatibility."""
+        transfer_id = self.start_android_transfer(serial, file_paths, target_dir)
+        while True:
+            prog = self.get_android_transfer_progress(transfer_id)
+            if not prog.get("ok"):
+                return {"ok": False, "error": prog.get("error", "Transfer error")}
+            t = prog["transfer"]
+            if t["status"] in ("completed", "failed", "cancelled"):
+                return {
+                    "ok": t["status"] == "completed",
+                    "transferred_count": t["transferred_count"],
+                    "failed_count": t["failed_count"],
+                    "transferred": t["transferred"],
+                    "failed": t["failed"],
+                    "total_bytes": t["bytes_transferred"],
+                    "speed_mbps": t["speed_mbps"],
+                    "target_dir": t["target_dir"],
+                    "error": t.get("error"),
+                }
+            time.sleep(0.3)
 
     def list_android_directory(
         self,

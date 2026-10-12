@@ -4,18 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{{ page_title }} - FlashDrop</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20" />
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}?v=23" />
+    <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}?v=23" />
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}?v=23" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=23" />
   </head>
   <body>
     <div class="container info-page-wrap">
       <header class="header info-page-header">
         <div class="header-top">
           <a href="{{ url_for('home') }}" class="brand-logo">
-            <div class="brand-symbol">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-              </svg>
-            </div>
+            <img src="{{ url_for('static', filename='logo.png') }}?v=23" alt="FlashDrop Logo" class="brand-logo-img" />
             <span class="brand-name">FlashDrop</span>
           </a>
           <a href="{{ url_for('home') }}" class="btn btn-secondary btn-sm info-back-btn">← Back to App</a>

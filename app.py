@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template, request, Response, stream_with_context
+from flask import Flask, jsonify, render_template, request, Response, stream_with_context, send_from_directory
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -67,6 +67,11 @@ start_timely_cleanup_worker()
 @app.route("/")
 def home():
     return render_template("index.html", local_ip=get_local_ip(), app_port=APP_PORT, tcp_port=TCP_PORT)
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return send_from_directory(os.path.join(app.root_path, "static"), "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
 
 @app.get("/api/local-info")
@@ -654,8 +659,27 @@ def usb_android_send():
     if not file_items:
         return jsonify({"ok": False, "error": "Selected files are no longer available in Outbox."}), 404
 
-    res = usb_manager.send_files_to_android(serial, file_items, target_dir)
+    transfer_id = usb_manager.start_android_transfer(serial, file_items, target_dir)
+    return jsonify({"ok": True, "transfer_id": transfer_id})
+
+
+@app.get("/api/usb/android/transfer-status")
+def usb_android_transfer_status():
+    transfer_id = str(request.args.get("id", "")).strip()
+    if not transfer_id:
+        return jsonify({"ok": False, "error": "Transfer ID is required."}), 400
+    res = usb_manager.get_android_transfer_progress(transfer_id)
     return jsonify(res)
+
+
+@app.post("/api/usb/android/cancel")
+def usb_android_cancel():
+    data = request.get_json(force=True) or {}
+    transfer_id = str(data.get("transfer_id", "")).strip()
+    if not transfer_id:
+        return jsonify({"ok": False, "error": "Transfer ID is required."}), 400
+    canceled = usb_manager.cancel_android_transfer(transfer_id)
+    return jsonify({"ok": canceled})
 
 
 @app.get("/api/usb/android/files")

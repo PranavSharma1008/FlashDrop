@@ -8,7 +8,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20" />
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}?v=23" />
+    <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}?v=23" />
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}?v=23" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=23" />
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
   </head>
   <body>
@@ -270,11 +273,7 @@
       <header class="header">
         <div class="header-top">
           <a href="{{ url_for('home') }}" class="brand-logo">
-            <div class="brand-symbol">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-              </svg>
-            </div>
+            <img src="{{ url_for('static', filename='logo.png') }}?v=23" alt="FlashDrop Logo" class="brand-logo-img" />
             <span class="brand-name">FlashDrop</span>
             <span class="brand-badge">P2P LAN</span>
           </a>
@@ -804,7 +803,10 @@
     <footer class="footer">
       <div class="footer-content">
         <div class="footer-info">
-          <h3>FlashDrop</h3>
+          <div class="footer-brand-wrap">
+            <img src="{{ url_for('static', filename='logo.png') }}?v=23" alt="FlashDrop Logo" class="footer-logo-img" />
+            <h3 style="margin: 0;">FlashDrop</h3>
+          </div>
           <p>High-speed, zero-cloud peer-to-peer file sharing over your local Wi-Fi network.</p>
         </div>
         <div class="footer-links">
@@ -839,7 +841,7 @@
       <span class="shortcuts-pill-text">for shortcuts</span>
     </button>
 
-    <script src="{{ url_for('static', filename='app.js') }}?v=21" defer></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=23" defer></script>
   </body>
 </html>
 

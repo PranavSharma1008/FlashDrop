@@ -165,6 +165,21 @@ code, kbd, samp, pre {
   color: var(--text-main);
 }
 
+.brand-logo-img {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  object-fit: contain;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+  flex-shrink: 0;
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.brand-logo:hover .brand-logo-img {
+  transform: scale(1.06);
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35);
+}
+
 .brand-symbol {
   width: 36px;
   height: 36px;
@@ -434,7 +449,24 @@ code, kbd, samp, pre {
 }
 
 .bar.bar-active {
-  background: linear-gradient(90deg, var(--primary) 0%, #22c55e 100%);
+  background: linear-gradient(
+    90deg,
+    var(--primary) 0%,
+    #38bdf8 35%,
+    #22c55e 70%,
+    var(--primary) 100%
+  );
+  background-size: 200% 100%;
+  animation: barProgressShimmer 1.5s infinite linear;
+}
+
+@keyframes barProgressShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
 }
 
 .progress-pct {
@@ -1366,11 +1398,26 @@ code, kbd, samp, pre {
   align-items: start;
 }
 
+.footer-brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.footer-logo-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: contain;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
 .footer-info h3 {
   font-size: 1.25rem;
   font-weight: 800;
   color: var(--text-main);
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 
 .footer-info p {

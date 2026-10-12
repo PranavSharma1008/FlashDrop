@@ -127,11 +127,12 @@ function addButtonClickAnimation(btn) {
 }
 
 function fmtBytes(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
-  if (bytes < 1024 * 1024 * 1024)
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.floor(Math.log(bytes) / Math.log(1000));
+  const p = Math.min(Math.max(i, 0), units.length - 1);
+  const val = (bytes / Math.pow(1000, p)).toFixed(2);
+  return `${parseFloat(val)} ${units[p]}`;
 }
 
 function triggerDownload(url) {
@@ -187,10 +188,16 @@ function showTransferProgress() {
   if (progressContainer) progressContainer.classList.remove("hidden");
 
   const bar = byId("bar");
-  if (bar) bar.classList.add("bar-active");
+  if (bar) {
+    bar.style.width = "0%";
+    bar.classList.add("bar-active");
+  }
 
   const pctText = byId("progressPercent");
-  if (pctText) pctText.classList.remove("hidden");
+  if (pctText) {
+    pctText.textContent = "0%";
+    pctText.classList.remove("hidden");
+  }
 
   const movableCircle = byId("movableCircle");
   if (movableCircle) {
@@ -213,8 +220,42 @@ function hideTransferProgress() {
   }
 }
 
-function updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesCompletedText) {
+function updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesCompletedText, fileNameText) {
   const normPct = Math.min(100, Math.max(0, Math.round(pct)));
+
+  // Ensure progress bar container is visible
+  const progressContainer = document.querySelector(".progress");
+  if (progressContainer && progressContainer.classList.contains("hidden")) {
+    progressContainer.classList.remove("hidden");
+  }
+
+  // Update progress bar fill & active state
+  const bar = byId("bar");
+  if (bar) {
+    bar.style.width = `${normPct}%`;
+    bar.classList.add("bar-active");
+  }
+
+  // Update progress percentage text
+  const pctText = byId("progressPercent");
+  if (pctText) {
+    pctText.textContent = `${normPct}%`;
+    pctText.classList.remove("hidden");
+  }
+
+  // Update speed badge if available
+  const speedBadge = byId("speedBadge");
+  if (speedBadge && speedBps > 0) {
+    const mbps = (speedBps / (1024 * 1024)).toFixed(1);
+    speedBadge.textContent = `⚡ ${mbps} MB/s`;
+    speedBadge.classList.remove("hidden");
+  }
+
+  // Update filename if provided
+  if (fileNameText) {
+    const nameEl = byId("currentFileName");
+    if (nameEl) nameEl.textContent = fileNameText;
+  }
 
   // Update speed gauge
   if (typeof updateSpeedGauge === "function") {
@@ -305,7 +346,7 @@ function showMovableCircle() {}
 function hideMovableCircle() {}
 
 function setTransferProgressText(text) {
-  const el = byId("transferProgressText");
+  const el = byId("transferProgressText") || byId("currentFileName");
   if (el) {
     el.textContent = text;
   }
@@ -1392,11 +1433,13 @@ async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallComp
         }
 
         const pct = Math.min(100, (currentOverallBytes / Math.max(overallTotalBytes, 1)) * 100);
-        const currentDoneCount = overallCompletedCount + Math.min(fileBatch.length, Math.ceil((event.loaded / Math.max(event.total, 1)) * fileBatch.length));
+        const batchDoneCount = event.loaded >= event.total ? fileBatch.length : Math.floor((event.loaded / Math.max(event.total, 1)) * fileBatch.length);
+        const currentDoneCount = overallCompletedCount + batchDoneCount;
         const filesText = `${currentDoneCount} / ${totalFiles}`;
+        const activeFileName = fileBatch.length === 1 ? fileBatch[0].name : `Uploading ${currentDoneCount}/${totalFiles} file(s)`;
         
-        updateProgressDisplay(pct, speed, currentOverallBytes, overallTotalBytes, etaText, filesText);
-        setTransferProgressText(`Uploading ${currentDoneCount}/${totalFiles} file(s)`);
+        updateProgressDisplay(pct, speed, currentOverallBytes, overallTotalBytes, etaText, filesText, activeFileName);
+        setTransferProgressText(activeFileName);
       }
     });
 
@@ -2377,80 +2420,130 @@ async function sendSelectedToAndroid() {
     topBadge.style.color = "#ffffff";
   }
 
-  let completedCount = 0;
-  let totalBytes = 0;
+  const totalTransferBytes = selectedItems.reduce((sum, f) => sum + (f.size || 0), 0);
+
+  const transferDetails = byId("transferDetails");
+  if (transferDetails) transferDetails.style.display = "block";
+
+  const totalFileSizeEl = byId("totalFileSize");
+  if (totalFileSizeEl) totalFileSizeEl.textContent = fmtBytes(totalTransferBytes);
+
+  const currentFileSizeEl = byId("currentFileSize");
+  if (currentFileSizeEl) currentFileSizeEl.textContent = `0 B / ${fmtBytes(totalTransferBytes)} (0%)`;
+
+  const filesCompletedEl = byId("filesCompleted");
+  if (filesCompletedEl) filesCompletedEl.textContent = `0 / ${totalCount}`;
+
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = false;
+
+  const filenameEl = byId("currentFileName");
+  if (filenameEl) filenameEl.textContent = selectedItems[0]?.name || "Transferring...";
 
   try {
-    for (let i = 0; i < totalCount; i++) {
-      if (state.cancelRequested) {
-        Toast.info(`Transfer stopped. Successfully pushed ${completedCount} file(s).`);
-        break;
-      }
+    const res = await fetchJSON("/api/usb/android/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serial: dev.serial,
+        file_ids: selectedItems.map((f) => f.file_id),
+        target_dir: targetDir,
+      }),
+    });
 
-      const file = selectedItems[i];
-      const pct = Math.round((i / totalCount) * 100);
-      const remaining = totalCount - completedCount;
-
-      // Update HUD
-      const speedBadge = byId("speedBadge");
-      if (speedBadge) {
-        speedBadge.classList.remove("hidden");
-        speedBadge.textContent = `⚡ Pushing ${i + 1}/${totalCount}`;
-      }
-      const filenameEl = byId("currentFileName");
-      if (filenameEl) filenameEl.textContent = `${file.name} (${remaining} left)`;
-      const bar = byId("bar");
-      if (bar) bar.style.width = `${pct}%`;
-      const pctEl = byId("progressPercent");
-      if (pctEl) {
-        pctEl.classList.remove("hidden");
-        pctEl.textContent = `${pct}%`;
-      }
-
-      try {
-        const res = await fetchJSON("/api/usb/android/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            serial: dev.serial,
-            file_ids: [file.file_id],
-            target_dir: targetDir,
-          }),
-        }, 60000);
-
-        if (res && res.ok && res.transferred_count > 0) {
-          completedCount++;
-          totalBytes += (res.total_bytes || 0);
-
-          // One-by-one removal from Outbox selection
-          state.selected.delete(file.file_id);
-          renderOutbox();
-        } else {
-          const errMsg = res?.error || (res?.failed && res.failed[0]?.error) || "Transfer failed";
-          Toast.error(`Failed pushing ${file.name}: ${errMsg}`);
-        }
-      } catch (err) {
-        console.warn(`Failed sending ${file.name}:`, err);
-        Toast.error(`Failed sending ${file.name}: ${err.message}`);
-      }
+    if (!res || !res.ok) {
+      Toast.error(res?.error || "Failed to start transfer to Android.");
+      markTransferCompleted(0, 0);
+      return;
     }
+
+    const transferId = res.transfer_id;
+    state.usbTransferId = transferId;
+
+    await monitorUsbTransfer(transferId, totalTransferBytes, totalCount, targetDir);
+  } catch (err) {
+    console.error("USB send error:", err);
+    Toast.error(`Transfer error: ${err.message}`);
+    markTransferCompleted(0, 0);
   } finally {
     if (btn) setButtonLoading(btn, false);
     if (mainSendBtn) setButtonLoading(mainSendBtn, false);
     state.currentOperation = null;
+    state.usbTransferId = null;
   }
+}
 
-  if (completedCount > 0) {
-    playSuccessChime();
-    const elapsed = Math.max((Date.now() - state.transferStartTime) / 1000, 0.1);
-    const speed = ((totalBytes / (1024 * 1024)) / elapsed).toFixed(1);
-    Toast.success(`🎉 Transferred ${completedCount} file(s) to ${targetDir} at ${speed} MB/s!`);
-    markTransferCompleted(totalBytes, completedCount, `USB Transfer Complete (${speed} MB/s)`);
-    state.selected.clear();
-    renderOutbox();
-  } else if (!state.cancelRequested) {
-    markTransferCompleted(0, 0);
-  }
+async function monitorUsbTransfer(transferId, totalBytes, totalCount, targetDir) {
+  return new Promise((resolve) => {
+    let checkInterval = null;
+    checkInterval = setInterval(async () => {
+      if (state.cancelRequested) {
+        clearInterval(checkInterval);
+        try {
+          await fetchJSON("/api/usb/android/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ transfer_id: transferId }),
+          });
+        } catch (_) {}
+        markTransferCompleted(0, 0);
+        resolve();
+        return;
+      }
+
+      try {
+        const res = await fetchJSON(`/api/usb/android/transfer-status?id=${encodeURIComponent(transferId)}`);
+        if (!res || !res.ok || !res.transfer) {
+          clearInterval(checkInterval);
+          resolve();
+          return;
+        }
+
+        const t = res.transfer;
+        const bytesDone = t.bytes_transferred || 0;
+        const bytesTotal = t.total_bytes || totalBytes;
+        const pct = t.pct !== undefined ? t.pct : Math.min(100, (bytesDone / Math.max(bytesTotal, 1)) * 100);
+        const speedBps = (t.speed_mbps || 0) * 1024 * 1024;
+
+        let etaText = "ETA: --";
+        if (t.eta_seconds !== null && t.eta_seconds !== undefined && t.eta_seconds >= 0) {
+          const m = Math.floor(t.eta_seconds / 60);
+          const s = t.eta_seconds % 60;
+          etaText = m > 0 ? `ETA: ${m}m ${s}s` : `ETA: ${s}s`;
+        }
+
+        const filesText = `${t.transferred_count || 0} / ${totalCount}`;
+        const currentFile = t.current_file_name || "";
+
+        updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesText, currentFile);
+
+        if (t.status === "completed") {
+          clearInterval(checkInterval);
+          updateProgressDisplay(100, speedBps, bytesTotal, bytesTotal, "ETA: Done", `${totalCount} / ${totalCount}`, "Completed");
+          playSuccessChime();
+          const speedText = t.speed_mbps ? ` at ${t.speed_mbps} MB/s` : "";
+          Toast.success(`🎉 Transferred ${totalCount} file(s) to ${targetDir}${speedText}!`);
+          markTransferCompleted(bytesTotal, totalCount, `USB Transfer Complete`);
+          state.selected.clear();
+          renderOutbox();
+          resolve();
+        } else if (t.status === "failed") {
+          clearInterval(checkInterval);
+          Toast.error(`Transfer failed: ${t.error || (t.failed && t.failed[0]?.error) || "USB Error"}`);
+          markTransferCompleted(0, 0);
+          resolve();
+        } else if (t.status === "cancelled") {
+          clearInterval(checkInterval);
+          Toast.info("⚠️ Transfer cancelled");
+          markTransferCompleted(0, 0);
+          resolve();
+        }
+      } catch (err) {
+        clearInterval(checkInterval);
+        resolve();
+      }
+    }, 350);
+  });
 }
 
 async function enableUsbReverseTunnel() {

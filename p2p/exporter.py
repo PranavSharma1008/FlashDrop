@@ -106,7 +106,7 @@ def create_pdf_document(files: list[tuple[str, Path]]) -> bytes:
         )
         page_obj_ids.append(page_obj_id)
 
-    pages_refs = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+    pages_refs = " ".join(f"{pid + 3} 0 R" for pid in page_obj_ids)
     pages_obj = f"<</Type /Pages /Kids [{pages_refs}] /Count {len(page_obj_ids)}>>".encode("utf-8")
 
     all_objects = [

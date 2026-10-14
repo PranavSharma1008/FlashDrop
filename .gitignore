@@ -4,4 +4,7 @@ __pycache__/
 data/inbox/
 data/outbox/
 data/tmp/
+data/rag_db/
+data/rag_config.json
+.env
 certs/

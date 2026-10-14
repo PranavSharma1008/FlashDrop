@@ -49,6 +49,7 @@
 | 🍏 **iPhone USB Hotspot & Web Link** | Connect iPhone over USB Lightning/Type-C cable, generating direct local download URLs and Finder integration. |
 | 🚀 **Live Speed Test & Ping Latency** | Built-in live speed measurement and latency ping testing directly over the wired connection. |
 | 📦 **Bulk Archive & Export** | One-click ZIP archive creation for multi-file downloads directly from Outbox or Inbox queues. |
+| 🤖 **FlashDrop AI (RAG Assistant)** | Chat with received documents, PDFs, and code directly inside FlashDrop with page citations using Google Gemini (Flash / Pro) and local vector indexing. |
 | 🔒 **100% Private & Serverless** | No third-party servers, no analytics, no external tracking. All data travels strictly between your local devices. |
 
 ---

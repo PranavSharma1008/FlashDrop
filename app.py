@@ -17,9 +17,10 @@ from flask import Flask, jsonify, render_template, request, Response, stream_wit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-from p2p.config import APP_HOST, APP_PORT, TMP_DIR, TCP_HOST, TCP_PORT, INBOX_DIR
+from p2p.config import APP_HOST, APP_PORT, TMP_DIR, TCP_HOST, TCP_PORT, INBOX_DIR, OUTBOX_DIR
 from p2p.exporter import create_pdf_document, create_zip_archive
 from p2p.network import get_all_local_ips, get_local_ip
+from p2p.rag_engine import RAGEngine
 from p2p.tcp_server import TCPReceiverServer
 from p2p.transfer_manager import TransferManager
 from p2p.usb_manager import USBManager
@@ -31,11 +32,19 @@ transfer_manager = TransferManager()
 receiver = TCPReceiverServer(TCP_HOST, TCP_PORT, transfer_manager)
 receiver.start()
 usb_manager = USBManager()
+rag_engine = RAGEngine()
 
 
 def graceful_shutdown(signum=None, frame=None):
     sig_info = f" (signal {signum})" if signum is not None else ""
     logging.info(f"FlashDrop stopping cleanly{sig_info}...")
+    try:
+        if usb_manager:
+            logging.info("Restoring macOS network proxies and disconnecting USB tethering...")
+            usb_manager.disconnect_usb_internet()
+            usb_manager.disable_macos_proxies()
+    except Exception as e:
+        logging.error(f"Error restoring network proxies during shutdown: {e}")
     try:
         cleanup_temp_files()
     except Exception:
@@ -101,6 +110,11 @@ def cleanup_temp_files():
 
 cleanup_temp_files()
 atexit.register(cleanup_temp_files)
+try:
+    if usb_manager:
+        atexit.register(usb_manager.disable_macos_proxies)
+except Exception:
+    pass
 
 
 def start_timely_cleanup_worker():
@@ -924,6 +938,163 @@ def usb_ios_network():
         "interfaces": ifaces,
         "has_usb_network": any(i.get("is_iphone_hotspot") for i in ifaces),
     })
+
+
+# =============================================================================
+# RAG (RETRIEVAL-AUGMENTED GENERATION) & AI CHAT API ROUTES
+# =============================================================================
+
+@app.get("/api/rag/status")
+def rag_status():
+    return jsonify({"ok": True, "status": rag_engine.get_status()})
+
+
+@app.post("/api/rag/config")
+def rag_config():
+    try:
+        data = request.get_json(force=True) or {}
+    except Exception:
+        data = {}
+    api_key = str(data.get("api_key", "")).strip()
+    model = str(data.get("model", "")).strip() or None
+    status = rag_engine.set_config(api_key=api_key, model=model)
+    return jsonify({"ok": True, "status": status})
+
+
+def _find_file_info(identifier: str, filename_req: str = "") -> Optional[Dict[str, Any]]:
+    candidates = [c for c in (identifier, filename_req) if c]
+    for cand in candidates:
+        file_info = transfer_manager.get_incoming_file(cand) or transfer_manager.get_outbox_file(cand)
+        if file_info:
+            return file_info
+        for base_dir in (INBOX_DIR, OUTBOX_DIR):
+            cand_p = base_dir / os.path.basename(cand)
+            if cand_p.is_file():
+                return {
+                    "file_id": identifier or cand,
+                    "name": cand_p.name,
+                    "stored_path": str(cand_p),
+                }
+    return None
+
+
+@app.post("/api/rag/index")
+def rag_index():
+    try:
+        data = request.get_json(force=True) or {}
+    except Exception:
+        data = {}
+
+    file_ids = data.get("file_ids") or []
+    if isinstance(file_ids, str):
+        file_ids = [f.strip() for f in file_ids.split(",") if f.strip()]
+
+    single_id = str(data.get("file_id") or "").strip()
+    single_name = str(data.get("filename") or "").strip()
+
+    targets_to_index = []
+    if file_ids:
+        for fid in file_ids:
+            if fid:
+                targets_to_index.append((fid, fid))
+    elif single_id or single_name:
+        targets_to_index.append((single_id, single_name))
+
+    if not targets_to_index:
+        return jsonify({"ok": False, "error": "file_id, filename, or file_ids is required."}), 400
+
+    results = []
+    errors = []
+
+    for fid, fname in targets_to_index:
+        file_info = _find_file_info(fid, fname)
+        if not file_info:
+            errors.append(f"File '{fname or fid}' not found in Inbox or Outbox.")
+            continue
+
+        file_path = Path(file_info["stored_path"])
+        item_id = file_info.get("file_id") or fid
+        item_name = file_info.get("name") or file_path.name
+
+        if not rag_engine.is_supported(item_name):
+            errors.append(f"File type '{file_path.suffix}' of '{item_name}' is not supported.")
+            continue
+
+        try:
+            res = rag_engine.index_file(file_path=file_path, file_id=item_id, filename=item_name)
+            results.append(res)
+        except Exception as e:
+            logging.error(f"RAG indexing error on {item_name}: {e}")
+            errors.append(f"Failed to index '{item_name}': {e}")
+
+    if not results and errors:
+        return jsonify({"ok": False, "error": "; ".join(errors)}), 400
+
+    return jsonify({
+        "ok": True,
+        "result": results[0] if len(results) == 1 else {"total_indexed": len(results)},
+        "results": results,
+        "errors": errors,
+    })
+
+
+@app.post("/api/rag/ask")
+def rag_ask():
+    try:
+        data = request.get_json(force=True) or {}
+    except Exception:
+        data = {}
+
+    question = str(data.get("question", "")).strip()
+    single_file_id = str(data.get("file_id", "")).strip() or None
+    raw_file_ids = data.get("file_ids") or []
+    if isinstance(raw_file_ids, str):
+        raw_file_ids = [f.strip() for f in raw_file_ids.split(",") if f.strip()]
+
+    target_ids = list(dict.fromkeys([f for f in raw_file_ids if f] + ([single_file_id] if single_file_id else [])))
+
+    if not question:
+        return jsonify({"ok": False, "error": "Question is required."}), 400
+
+    # Auto-index all selected documents on the fly if not yet indexed
+    for fid in target_ids:
+        if not rag_engine.is_file_indexed(fid):
+            file_info = _find_file_info(fid)
+            if file_info and Path(file_info.get("stored_path", "")).is_file():
+                file_p = Path(file_info["stored_path"])
+                file_name = file_info.get("name") or file_p.name
+                if rag_engine.is_supported(file_name):
+                    try:
+                        logging.info(f"Auto-indexing '{file_name}' before answering query...")
+                        rag_engine.index_file(
+                            file_p,
+                            file_id=file_info.get("file_id") or fid,
+                            filename=file_name,
+                        )
+                    except Exception as auto_idx_err:
+                        logging.warning(f"Could not auto-index {fid}: {auto_idx_err}")
+
+    try:
+        res = rag_engine.query(question=question, file_ids=target_ids if target_ids else None)
+        return jsonify({"ok": True, **res})
+    except Exception as e:
+        logging.error(f"RAG query error: {e}")
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.delete("/api/rag/file/<file_id>")
+def rag_delete_file(file_id: str):
+    if file_id == "all":
+        deleted = rag_engine.clear_all_index()
+    elif "," in file_id:
+        deleted = 0
+        for fid in file_id.split(","):
+            fid = fid.strip()
+            if fid:
+                deleted += rag_engine.delete_file_index(fid)
+    else:
+        deleted = rag_engine.delete_file_index(file_id)
+    return jsonify({"ok": True, "deleted_chunks": deleted})
 
 
 if __name__ == "__main__":

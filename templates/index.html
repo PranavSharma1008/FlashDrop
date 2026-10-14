@@ -267,6 +267,88 @@
       </div>
     </div>
 
+    <!-- FlashDrop AI / RAG Chat Modal -->
+    <div id="aiChatModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="aiChatModalTitle">
+      <div class="modal-card ai-chat-modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">🤖</span>
+            <div>
+              <h3 id="aiChatModalTitle" style="margin: 0; font-size: 1.1rem;">FlashDrop AI Assistant</h3>
+              <p id="aiChatModalSubtitle" class="modal-subtitle" style="margin: 0; font-size: 0.78rem;">RAG Document Assistant powered by Google Gemini</p>
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button id="aiToggleConfigBtn" class="btn btn-secondary btn-sm" title="Gemini Settings">⚙️ API Key</button>
+            <button id="closeAiChatModal" class="modal-close-btn" aria-label="Close AI chat modal">&times;</button>
+          </div>
+        </div>
+
+        <div class="modal-body ai-modal-body">
+          <!-- API Key Config Drawer / Bar -->
+          <div id="aiConfigSection" class="ai-config-box hidden">
+            <div class="ai-config-row">
+              <label for="aiApiKeyInput" style="font-size: 0.82rem; font-weight: 600; display: block; margin-bottom: 4px;">Google Gemini API Key:</label>
+              <div style="display: flex; gap: 6px; width: 100%;">
+                <input type="password" id="aiApiKeyInput" placeholder="Paste Gemini API Key (AIza...)" class="form-input" style="flex: 1;" />
+                <button id="aiSaveConfigBtn" class="btn btn-primary btn-sm">Save Key</button>
+              </div>
+            </div>
+            <div class="ai-config-row" style="margin-top: 10px; display: flex; align-items: center; justify-content: space-between;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <label for="aiModelSelect" style="font-size: 0.82rem; font-weight: 600;">Model:</label>
+                <select id="aiModelSelect" class="form-select" style="padding: 4px 8px; border-radius: 6px; font-size: 0.8rem;">
+                  <option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite (Fastest &amp; Recommended)</option>
+                  <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                  <option value="gemini-flash-latest">Gemini Flash Latest</option>
+                  <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
+                  <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
+                </select>
+              </div>
+              <span id="aiKeyStatusBadge" class="status-badge status-idle">Checking key...</span>
+            </div>
+          </div>
+
+          <!-- Document Target & Indexing Bar -->
+          <div class="ai-doc-banner">
+            <div class="ai-doc-info">
+              <span style="font-size: 1.3rem;">📄</span>
+              <div style="overflow: hidden;">
+                <div id="aiActiveDocName" class="ai-active-doc" title="Active Document">All Indexed Documents</div>
+                <div id="aiDocStatusText" class="ai-doc-status">Ready to query across your indexed files</div>
+              </div>
+            </div>
+            <div class="ai-doc-actions">
+              <button id="aiIndexCurrentDocBtn" class="btn btn-primary btn-sm" style="display: none;">⚡ Index Document</button>
+              <button id="aiClearCurrentDocIndexBtn" class="btn btn-danger-outline btn-sm" style="display: none;">Remove Index</button>
+            </div>
+          </div>
+
+          <!-- Chat Conversation Log -->
+          <div id="aiChatMessages" class="ai-chat-messages">
+            <div class="ai-message assistant-message">
+              <div class="ai-message-bubble">
+                👋 <strong>Hello! I am your FlashDrop AI Assistant.</strong><br>
+                I can analyze PDFs, notes, text files, and code transferred to your Inbox and answer questions with exact page references. Select any file or ask a question below!
+              </div>
+            </div>
+          </div>
+
+          <!-- Query Input Footer -->
+          <div class="ai-input-wrapper">
+            <textarea id="aiQueryInput" class="ai-query-textarea" placeholder="Ask a question about this document... (Press Enter to send, Shift+Enter for newline)" rows="1"></textarea>
+            <button id="aiSendQueryBtn" class="btn btn-primary ai-send-btn" title="Send Question">
+              <span>Ask</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"></line>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="container">
 
       <!-- Navbar / Header -->
@@ -288,6 +370,10 @@
           </div>
 
           <div class="header-actions">
+            <button id="openAiChatBtn" class="header-icon-btn ai-chat-nav-btn" type="button" title="FlashDrop AI Assistant">
+              <span style="font-size: 0.95rem;">🤖</span>
+              <span>AI Chat</span>
+            </button>
             <button id="shortcutsBtn" class="header-icon-btn shortcuts-nav-btn" type="button" title="Keyboard Shortcuts (?)">
               <kbd class="shortcuts-kbd-badge">?</kbd>
               <span>Shortcuts</span>
@@ -384,6 +470,7 @@
               <div class="btn-group">
                 <button id="selectAllOutbox" class="btn btn-secondary btn-sm">Select All</button>
                 <button id="downloadSelectedOutbox" class="btn btn-secondary btn-sm">📥 Download</button>
+                <button id="openAiChatOutboxBtn" class="btn btn-secondary btn-sm" title="Chat with selected outbox files using Gemini">⚡ Ask AI</button>
                 <button id="deleteSelectedOutbox" class="btn btn-secondary btn-sm">Delete</button>
                 <button id="deleteAllOutbox" class="btn btn-danger-outline btn-sm">Clear All</button>
                 <button id="refreshOutbox" class="btn btn-secondary btn-sm" title="Refresh Outbox">🔄</button>
@@ -778,6 +865,7 @@
               <div class="btn-group">
                 <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
                 <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">📥 Save</button>
+                <button id="openAiChatInboxBtn" class="btn btn-secondary btn-sm" title="Chat with received files using Gemini">⚡ Ask AI</button>
                 <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete</button>
                 <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Clear All</button>
                 <button id="refreshInbox" class="btn btn-secondary btn-sm" title="Refresh Inbox">🔄</button>
@@ -823,7 +911,7 @@
         </div>
         <div class="footer-socials">
           <a href="https://github.com/PranavSharma1008" target="_blank" rel="noreferrer" title="GitHub" class="footer-icon-link">
-            <img src="https://cdn.jsdelivr.net/gh/devicons/devicon/icons/github/github-original.svg" alt="GitHub" class="footer-icon" />
+            <img src="https://cdn.jsdelivr.net/gh/devicons/devicon/icons/github/github-original.svg" alt="GitHub" class="footer-icon github-icon" />
           </a>
           <a href="https://www.linkedin.com/in/pranavsharma1008" target="_blank" rel="noreferrer" title="LinkedIn" class="footer-icon-link">
             <img src="https://cdn.jsdelivr.net/gh/devicons/devicon/icons/linkedin/linkedin-original.svg" alt="LinkedIn" class="footer-icon" />

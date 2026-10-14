@@ -13,6 +13,14 @@ else
     exit 1
 fi
 
+# Load .env file if present
+if [ -f ".env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source ".env" 2>/dev/null
+    set +a
+fi
+
 # Clean up any leftover stale FlashDrop processes on ports 5001 or 9009
 for port in 5001 9009; do
     pids=$(lsof -ti :$port 2>/dev/null)
@@ -26,14 +34,28 @@ for port in 5001 9009; do
     fi
 done
 
+# Clean up any leftover proxy settings from previous unclean shutdown
+if command -v networksetup >/dev/null 2>&1; then
+    for svc in $(networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes'); do
+        webproxy_out=$(networksetup -getwebproxy "$svc" 2>/dev/null)
+        if [[ "$webproxy_out" =~ "127.0.0.1" ]] && [[ "$webproxy_out" =~ "Enabled: Yes" ]]; then
+            networksetup -setwebproxystate "$svc" off 2>/dev/null &
+            networksetup -setsecurewebproxystate "$svc" off 2>/dev/null &
+            networksetup -setautoproxystate "$svc" off 2>/dev/null &
+            networksetup -setsocksfirewallproxystate "$svc" off 2>/dev/null &
+        fi
+    done
+    wait 2>/dev/null
+fi
+
 # Cleanup function when script exits or terminal is closed
 cleanup() {
     trap - EXIT HUP INT TERM QUIT ABRT
     echo ""
-    echo "[FlashDrop] Terminal closed or stopped. Releasing ports and cleaning up..."
+    echo "[FlashDrop] Terminal closed or stopped. Restoring network settings and releasing ports..."
     if [ -n "$PY_PID" ] && kill -0 "$PY_PID" 2>/dev/null; then
         kill -TERM "$PY_PID" 2>/dev/null
-        for i in 1 2 3 4 5; do
+        for i in {1..20}; do
             if ! kill -0 "$PY_PID" 2>/dev/null; then
                 break
             fi
@@ -44,6 +66,20 @@ cleanup() {
         fi
         wait "$PY_PID" 2>/dev/null
     fi
+
+    # Reset all macOS network proxies directly from shell as a bulletproof safety net
+    if command -v networksetup >/dev/null 2>&1; then
+        echo "[FlashDrop] Restoring macOS Wi-Fi & network proxies..."
+        for svc in $(networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes'); do
+            networksetup -setwebproxystate "$svc" off 2>/dev/null &
+            networksetup -setsecurewebproxystate "$svc" off 2>/dev/null &
+            networksetup -setsocksfirewallproxystate "$svc" off 2>/dev/null &
+            networksetup -setautoproxystate "$svc" off 2>/dev/null &
+        done
+        networksetup -setnetworkserviceenabled "FlashDrop USB Tunnel" off 2>/dev/null &
+        wait 2>/dev/null
+    fi
+    rm -f "$HOME/.flashdrop_proxy.env" 2>/dev/null
 
     # Ensure ports are completely freed
     for port in 5001 9009; do

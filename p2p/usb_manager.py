@@ -896,15 +896,25 @@ class USBManager:
 
     def disable_macos_proxies(self) -> bool:
         """Disables system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services."""
-        services = self.get_macos_network_services()
-        for svc in services:
-            try:
-                subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setwebproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
-                subprocess.run(["networksetup", "-setautoproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
-            except Exception as e:
-                logger.debug("Failed disabling proxy on %s: %s", svc, e)
+        services = list(set(self.get_macos_network_services()) | {"Wi-Fi", "USB 10/100 LAN", "iPhone USB"})
+
+        def _disable_svc(svc: str):
+            for cmd in (
+                ["networksetup", "-setsocksfirewallproxystate", svc, "off"],
+                ["networksetup", "-setwebproxystate", svc, "off"],
+                ["networksetup", "-setsecurewebproxystate", svc, "off"],
+                ["networksetup", "-setautoproxystate", svc, "off"],
+            ):
+                try:
+                    subprocess.run(cmd, capture_output=True, timeout=1.5, check=False)
+                except Exception:
+                    pass
+
+        threads = [threading.Thread(target=_disable_svc, args=(svc,)) for svc in services]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=2.0)
 
         # Clear process environment variables
         for var in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):

@@ -1,2 +1,7 @@
 Flask
 pyOpenSSL
+google-genai
+pypdf
+python-pptx
+python-docx
+openpyxl

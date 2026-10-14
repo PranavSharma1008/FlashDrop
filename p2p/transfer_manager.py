@@ -133,6 +133,10 @@ class TransferManager:
 
     def get_incoming_file(self, filename: str) -> dict | None:
         with self._lock:
+            if filename in self.incoming_files:
+                meta = self.incoming_files[filename]
+                if Path(meta["stored_path"]).is_file():
+                    return dict(meta)
             for file_meta in self.incoming_files.values():
                 if file_meta["name"] == filename and Path(file_meta["stored_path"]).is_file():
                     return dict(file_meta)

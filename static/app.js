@@ -183,7 +183,85 @@ function setButtonLoading(btn, isLoading) {
 function showTransferSpinner() {}
 function hideTransferSpinner() {}
 
+let _resetTransferTimeout = null;
+
+function cancelPendingTransferStatusReset() {
+  if (_resetTransferTimeout) {
+    clearTimeout(_resetTransferTimeout);
+    _resetTransferTimeout = null;
+  }
+}
+
+function resetTransferStatusToIdle() {
+  if (state.currentOperation) return;
+
+  const bar = byId("bar");
+  if (bar) {
+    bar.style.width = "0%";
+    bar.classList.remove("bar-active");
+  }
+
+  const pctText = byId("progressPercent");
+  if (pctText) {
+    pctText.textContent = "0%";
+  }
+
+  const speedBadge = byId("speedBadge");
+  if (speedBadge) {
+    speedBadge.classList.add("hidden");
+    speedBadge.textContent = "⚡ 0 MB/s";
+  }
+
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Idle";
+    transferBadge.className = "status-badge status-idle";
+    transferBadge.style.backgroundColor = "";
+    transferBadge.style.color = "";
+  }
+
+  const etaEl = byId("transferEta");
+  if (etaEl) etaEl.textContent = "ETA: --";
+
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = true;
+
+  const currentFileNameEl = byId("currentFileName");
+  if (currentFileNameEl) currentFileNameEl.textContent = "";
+
+  const currentFileSizeEl = byId("currentFileSize");
+  if (currentFileSizeEl) currentFileSizeEl.textContent = "0 B / 0 B (0%)";
+
+  const totalFileSizeEl = byId("totalFileSize");
+  if (totalFileSizeEl) totalFileSizeEl.textContent = "0 B";
+
+  const filesCompletedEl = byId("filesCompleted");
+  if (filesCompletedEl) filesCompletedEl.textContent = "0 / 0";
+
+  const statusIndicator = document.querySelector(".status-indicator");
+  if (statusIndicator) {
+    statusIndicator.classList.remove("active");
+    statusIndicator.classList.add("idle");
+  }
+
+  if (typeof updateSpeedGauge === "function") {
+    updateSpeedGauge(0);
+  }
+
+  state.lastProgressPercent = 0;
+  state.monitoringTransferId = null;
+  state.transferId = null;
+}
+
+function scheduleTransferStatusReset(delayMs = 2500) {
+  cancelPendingTransferStatusReset();
+  _resetTransferTimeout = setTimeout(() => {
+    resetTransferStatusToIdle();
+  }, delayMs);
+}
+
 function showTransferProgress() {
+  cancelPendingTransferStatusReset();
   const progressContainer = document.querySelector(".progress");
   if (progressContainer) progressContainer.classList.remove("hidden");
 
@@ -221,6 +299,7 @@ function hideTransferProgress() {
 }
 
 function updateProgressDisplay(pct, speedBps, bytesDone, bytesTotal, etaText, filesCompletedText, fileNameText) {
+  cancelPendingTransferStatusReset();
   const normPct = Math.min(100, Math.max(0, Math.round(pct)));
 
   // Ensure progress bar container is visible
@@ -309,10 +388,6 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
     statusIndicator.classList.add("idle");
   }
 
-  if (typeof hideTransferProgress === "function") {
-    hideTransferProgress();
-  }
-
   if (totalBytes > 0) {
     const currentFileSizeEl = byId("currentFileSize");
     if (currentFileSizeEl) {
@@ -339,6 +414,9 @@ function markTransferCompleted(totalBytes, totalFiles, customMsg) {
     const filesCompletedEl = byId("filesCompleted");
     if (filesCompletedEl) filesCompletedEl.textContent = "0 / 0";
   }
+
+  // Auto-reset transfer status and HUD back to 0% after transfer completion
+  scheduleTransferStatusReset(2500);
 }
 
 function updateMovableCircleColor(progress) {}
@@ -470,25 +548,62 @@ function playSuccessChime() {
   } catch (e) {}
 }
 
+let _lastOutboxClickedIndex = -1;
+let _lastInboxClickedIndex = -1;
+let _justFinishedDragSelect = false;
+
+function updateOutboxSelectAllButton() {
+  const selectAllBtn = byId("selectAllOutbox");
+  if (selectAllBtn) {
+    selectAllBtn.textContent =
+      state.outbox.length && state.selected.size === state.outbox.length
+        ? "Clear Selection"
+        : "Select All";
+  }
+}
+
+function updateInboxSelectAllButton() {
+  const selectAllBtn = byId("selectAllInbox");
+  if (selectAllBtn) {
+    const total = (state.inboxFiles || []).length;
+    selectAllBtn.textContent =
+      total > 0 && state.selectedInbox.size === total
+        ? "Clear Selection"
+        : "Select All";
+  }
+}
+
 function renderOutbox() {
   const list = byId("outboxList");
   list.innerHTML = "";
   if (state.outbox.length === 0) {
     list.innerHTML = '<p class="empty-message">No files in outbox</p>';
   }
-  state.outbox.forEach((file) => {
+  state.outbox.forEach((file, index) => {
     const li = document.createElement("li");
+    li.dataset.index = index;
+    li.dataset.fileId = file.file_id;
+    const isSelected = state.selected.has(file.file_id);
+    if (isSelected) li.classList.add("selected");
 
     const fileInfo = document.createElement("div");
     fileInfo.className = "file-info";
 
     const cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.checked = state.selected.has(file.file_id);
+    cb.checked = isSelected;
     cb.disabled = file.status === "uploading";
-    cb.addEventListener("change", () => {
-      if (cb.checked) state.selected.add(file.file_id);
-      else state.selected.delete(file.file_id);
+    cb.addEventListener("change", (e) => {
+      e.stopPropagation();
+      if (cb.checked) {
+        state.selected.add(file.file_id);
+        li.classList.add("selected");
+      } else {
+        state.selected.delete(file.file_id);
+        li.classList.remove("selected");
+      }
+      _lastOutboxClickedIndex = index;
+      updateOutboxSelectAllButton();
     });
 
     const badgeInfo = getFileTypeBadge(file.name);
@@ -530,12 +645,37 @@ function renderOutbox() {
       fileInfo.appendChild(statusPill);
     }
 
-    // Add click handler to entire list item for selection
+    // Add click handler to entire list item for selection & Shift+Click range
     li.addEventListener("click", (e) => {
+      if (_justFinishedDragSelect) return;
       if (e.target.type !== "checkbox" && e.target.tagName !== "A") {
-        cb.checked = !cb.checked;
-        if (cb.checked) state.selected.add(file.file_id);
-        else state.selected.delete(file.file_id);
+        if (e.shiftKey && _lastOutboxClickedIndex >= 0) {
+          const min = Math.min(_lastOutboxClickedIndex, index);
+          const max = Math.max(_lastOutboxClickedIndex, index);
+          for (let i = min; i <= max; i++) {
+            const f = state.outbox[i];
+            if (f) {
+              state.selected.add(f.file_id);
+              const targetRow = list.querySelector(`li[data-index="${i}"]`);
+              if (targetRow) {
+                targetRow.classList.add("selected");
+                const rowCb = targetRow.querySelector('input[type="checkbox"]');
+                if (rowCb) rowCb.checked = true;
+              }
+            }
+          }
+        } else {
+          cb.checked = !cb.checked;
+          if (cb.checked) {
+            state.selected.add(file.file_id);
+            li.classList.add("selected");
+          } else {
+            state.selected.delete(file.file_id);
+            li.classList.remove("selected");
+          }
+        }
+        _lastOutboxClickedIndex = index;
+        updateOutboxSelectAllButton();
       }
     });
 
@@ -543,13 +683,7 @@ function renderOutbox() {
     list.appendChild(li);
   });
   updateFileCountBadge();
-  const selectAllBtn = byId("selectAllOutbox");
-  if (selectAllBtn) {
-    selectAllBtn.textContent =
-      state.outbox.length && state.selected.size === state.outbox.length
-        ? "Clear Selection"
-        : "Select All";
-  }
+  updateOutboxSelectAllButton();
 }
 
 function renderInbox(files) {
@@ -563,25 +697,31 @@ function renderInbox(files) {
     emptyMsg.style.display = "none";
   }
 
-  files.forEach((file) => {
+  files.forEach((file, index) => {
     const li = document.createElement("li");
+    li.dataset.index = index;
+    li.dataset.fileName = file.name;
+    li.dataset.fileId = file.file_id || file.name;
+    const isSelected = state.selectedInbox.has(file.name);
+    if (isSelected) li.classList.add("selected");
 
     const fileInfo = document.createElement("div");
     fileInfo.className = "file-info";
 
     const cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.checked = state.selectedInbox.has(file.name);
-    cb.addEventListener("change", () => {
-      if (cb.checked) state.selectedInbox.add(file.name);
-      else state.selectedInbox.delete(file.name);
-      const selectAllBtn = byId("selectAllInbox");
-      if (selectAllBtn) {
-        selectAllBtn.textContent =
-          state.selectedInbox.size === state.inboxFiles.length
-            ? "Clear Selection"
-            : "Select All";
+    cb.checked = isSelected;
+    cb.addEventListener("change", (e) => {
+      e.stopPropagation();
+      if (cb.checked) {
+        state.selectedInbox.add(file.name);
+        li.classList.add("selected");
+      } else {
+        state.selectedInbox.delete(file.name);
+        li.classList.remove("selected");
       }
+      _lastInboxClickedIndex = index;
+      updateInboxSelectAllButton();
     });
 
     const badgeInfo = getFileTypeBadge(file.name);
@@ -598,7 +738,6 @@ function renderInbox(files) {
       saveInboxFileToDownloads(file.name, file.file_id);
     });
     
-    // Force correct colors with inline styles
     const isDarkMode = document.body.classList.contains('dark-mode');
     if (isDarkMode) {
       link.style.color = '#ffffff';
@@ -618,6 +757,21 @@ function renderInbox(files) {
     fileInfo.appendChild(badgeSpan);
     fileInfo.appendChild(link);
 
+    const isDoc = /\.(pdf|txt|md|markdown|py|js|ts|html|css|json|csv|sh|xml|log|yaml|yml|c|cpp|h|java|go|rs|sql|pptx|ppt|docx|doc|xlsx|xls)$/i.test(file.name);
+    if (isDoc) {
+      const aiBtn = document.createElement("button");
+      aiBtn.type = "button";
+      aiBtn.className = "btn-ask-ai-inline";
+      aiBtn.title = "Ask FlashDrop AI about this file";
+      aiBtn.innerHTML = "<span>⚡ Ask AI</span>";
+      aiBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openAiChatForFile(file.file_id || file.name, file.name);
+      });
+      fileInfo.appendChild(aiBtn);
+    }
+
     // Individual delete button for this received file
     const removeBtn = document.createElement("button");
     removeBtn.className = "remove-btn";
@@ -629,19 +783,43 @@ function renderInbox(files) {
       await removeInboxFile(file.file_id || file.name);
     });
 
-    // Add click handler to entire list item for selection
+    // Add click handler to entire list item for selection & Shift+Click range
     li.addEventListener("click", (e) => {
-      if (e.target.type !== "checkbox" && e.target.tagName !== "A" && !e.target.classList.contains("remove-btn")) {
-        cb.checked = !cb.checked;
-        if (cb.checked) state.selectedInbox.add(file.name);
-        else state.selectedInbox.delete(file.name);
-        const selectAllBtn = byId("selectAllInbox");
-        if (selectAllBtn) {
-          selectAllBtn.textContent =
-            state.selectedInbox.size === state.inboxFiles.length
-              ? "Clear Selection"
-              : "Select All";
+      if (_justFinishedDragSelect) return;
+      if (
+        e.target.type !== "checkbox" &&
+        e.target.tagName !== "A" &&
+        !e.target.classList.contains("remove-btn") &&
+        !e.target.classList.contains("btn-ask-ai-inline") &&
+        !e.target.closest(".btn-ask-ai-inline")
+      ) {
+        if (e.shiftKey && _lastInboxClickedIndex >= 0) {
+          const min = Math.min(_lastInboxClickedIndex, index);
+          const max = Math.max(_lastInboxClickedIndex, index);
+          for (let i = min; i <= max; i++) {
+            const f = files[i];
+            if (f) {
+              state.selectedInbox.add(f.name);
+              const targetRow = list.querySelector(`li[data-index="${i}"]`);
+              if (targetRow) {
+                targetRow.classList.add("selected");
+                const rowCb = targetRow.querySelector('input[type="checkbox"]');
+                if (rowCb) rowCb.checked = true;
+              }
+            }
+          }
+        } else {
+          cb.checked = !cb.checked;
+          if (cb.checked) {
+            state.selectedInbox.add(file.name);
+            li.classList.add("selected");
+          } else {
+            state.selectedInbox.delete(file.name);
+            li.classList.remove("selected");
+          }
         }
+        _lastInboxClickedIndex = index;
+        updateInboxSelectAllButton();
       }
     });
 
@@ -650,15 +828,181 @@ function renderInbox(files) {
     list.appendChild(li);
   });
 
-  const selectAllBtn = byId("selectAllInbox");
-  if (selectAllBtn) {
-    selectAllBtn.textContent =
-      files.length > 0 && state.selectedInbox.size === files.length
-        ? "Clear Selection"
-        : "Select All";
+  updateInboxSelectAllButton();
+  updateInboxCountBadge(files.length);
+}
+
+// Gallery-style press-and-drag multi-selection (touch on mobile & mouse on desktop)
+function setupGalleryDragSelect(listId, listType) {
+  const listEl = byId(listId);
+  if (!listEl) return;
+  const scrollContainer = listEl.closest(".scrollable-list");
+
+  let isPointerDown = false;
+  let isDragSelecting = false;
+  let startX = 0;
+  let startY = 0;
+  let startIndex = -1;
+  let lastHoveredIndex = -1;
+  let initialSet = new Set();
+
+  function getLiFromTarget(target) {
+    if (!target) return null;
+    if (
+      target.tagName === "A" ||
+      target.closest("a") ||
+      target.closest(".remove-btn") ||
+      target.closest(".btn-ask-ai-inline")
+    ) {
+      return null;
+    }
+    return target.closest(`#${listId} li[data-index]`);
   }
 
-  updateInboxCountBadge(files.length);
+  function getFileKey(li) {
+    return listType === "outbox" ? li.dataset.fileId : li.dataset.fileName;
+  }
+
+  function getActiveSet() {
+    return listType === "outbox" ? state.selected : state.selectedInbox;
+  }
+
+  function applyVisual(li, isSelected) {
+    if (!li) return;
+    li.classList.toggle("selected", isSelected);
+    const cb = li.querySelector('input[type="checkbox"]');
+    if (cb) cb.checked = isSelected;
+  }
+
+  function updateRange(fromIdx, toIdx) {
+    const min = Math.min(fromIdx, toIdx);
+    const max = Math.max(fromIdx, toIdx);
+    const activeSet = getActiveSet();
+    const rows = listEl.querySelectorAll("li[data-index]");
+
+    rows.forEach((row) => {
+      const idx = parseInt(row.dataset.index, 10);
+      const key = getFileKey(row);
+      if (!key) return;
+
+      if (idx >= min && idx <= max) {
+        activeSet.add(key);
+        applyVisual(row, true);
+      } else {
+        const wasPreviouslySelected = initialSet.has(key);
+        if (wasPreviouslySelected) {
+          activeSet.add(key);
+          applyVisual(row, true);
+        } else {
+          activeSet.delete(key);
+          applyVisual(row, false);
+        }
+      }
+    });
+
+    if (listType === "outbox") {
+      updateOutboxSelectAllButton();
+    } else {
+      updateInboxSelectAllButton();
+    }
+  }
+
+  function handleStart(e) {
+    const li = getLiFromTarget(e.target);
+    if (!li) return;
+
+    isPointerDown = true;
+    isDragSelecting = false;
+    startX = e.clientX || (e.touches && e.touches[0].clientX) || 0;
+    startY = e.clientY || (e.touches && e.touches[0].clientY) || 0;
+    startIndex = parseInt(li.dataset.index, 10);
+    lastHoveredIndex = startIndex;
+
+    const activeSet = getActiveSet();
+    initialSet = new Set(activeSet);
+  }
+
+  function handleMove(e) {
+    if (!isPointerDown) return;
+
+    const clientX = e.clientX || (e.touches && e.touches[0].clientX) || 0;
+    const clientY = e.clientY || (e.touches && e.touches[0].clientY) || 0;
+
+    const deltaX = Math.abs(clientX - startX);
+    const deltaY = Math.abs(clientY - startY);
+
+    if (!isDragSelecting && (deltaX > 7 || deltaY > 7)) {
+      isDragSelecting = true;
+      listEl.classList.add("drag-selecting");
+      document.body.classList.add("gallery-drag-selecting");
+      updateRange(startIndex, startIndex);
+    }
+
+    if (!isDragSelecting) return;
+
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+
+    // Auto-scroll when dragging near container boundaries
+    if (scrollContainer) {
+      const rect = scrollContainer.getBoundingClientRect();
+      const edge = 35;
+      if (clientY > rect.bottom - edge && clientY <= rect.bottom + 30) {
+        scrollContainer.scrollTop += 8;
+      } else if (clientY < rect.top + edge && clientY >= rect.top - 30) {
+        scrollContainer.scrollTop -= 8;
+      }
+    }
+
+    const underPointer = document.elementFromPoint(clientX, clientY);
+    if (!underPointer) return;
+
+    const hoveredLi = underPointer.closest(`#${listId} li[data-index]`);
+    if (hoveredLi) {
+      const currIdx = parseInt(hoveredLi.dataset.index, 10);
+      if (currIdx !== lastHoveredIndex) {
+        lastHoveredIndex = currIdx;
+        updateRange(startIndex, currIdx);
+        if (navigator.vibrate) {
+          try { navigator.vibrate(10); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  function handleEnd() {
+    if (!isPointerDown) return;
+    isPointerDown = false;
+
+    if (isDragSelecting) {
+      _justFinishedDragSelect = true;
+      setTimeout(() => {
+        _justFinishedDragSelect = false;
+      }, 150);
+
+      listEl.classList.remove("drag-selecting");
+      document.body.classList.remove("gallery-drag-selecting");
+      isDragSelecting = false;
+    }
+  }
+
+  // Touch handlers for mobile devices
+  listEl.addEventListener("touchstart", handleStart, { passive: true });
+  window.addEventListener("touchmove", handleMove, { passive: false });
+  window.addEventListener("touchend", handleEnd);
+  window.addEventListener("touchcancel", handleEnd);
+
+  // Mouse handlers for desktop
+  listEl.addEventListener("mousedown", (e) => {
+    if (e.button === 0) handleStart(e);
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (isPointerDown) handleMove(e);
+  });
+  window.addEventListener("mouseup", (e) => {
+    if (isPointerDown) handleEnd();
+  });
 }
 
 async function refreshOutbox() {
@@ -1309,6 +1653,7 @@ async function uploadSelected(files) {
     statusIndicator.classList.add("active");
   }
 
+  cancelPendingTransferStatusReset();
   const fileArray = Array.from(files);
   const totalFiles = fileArray.length;
   state.currentOperation = "upload";
@@ -1570,6 +1915,7 @@ async function sendFiles() {
   }
 
 
+  cancelPendingTransferStatusReset();
   state.currentOperation = "send";
   state.transferStartTime = Date.now();
   state.cancelRequested = false;
@@ -1795,6 +2141,11 @@ async function monitorTransfer() {
 
         const finalPct = t.status === "completed" ? 100 : Number(pct);
         updateProgressDisplay(finalPct, speedBps, t.bytes_sent, t.bytes_total, "ETA: Done", filesText);
+        if (t.status === "completed") {
+          scheduleTransferStatusReset(2500);
+        } else {
+          scheduleTransferStatusReset(1500);
+        }
       }
     } catch (err) {
       clearInterval(state.monitorInterval);
@@ -2775,11 +3126,14 @@ function renderAndroidRemoteFiles(items) {
     return;
   }
 
-  items.forEach((item) => {
+  items.forEach((item, index) => {
     const li = document.createElement("li");
     const isDir = Boolean(item.is_dir);
     li.className = isDir ? "android-dir-row" : "android-file-row";
     li.setAttribute("data-path", item.path);
+    li.dataset.index = index;
+    const isSelected = state.selectedAndroidRemoteFiles.has(item.path);
+    if (isSelected) li.classList.add("selected");
 
     const infoDiv = document.createElement("div");
     infoDiv.className = "file-info";
@@ -2787,11 +3141,16 @@ function renderAndroidRemoteFiles(items) {
     // Checkbox to select for import
     const cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.checked = state.selectedAndroidRemoteFiles.has(item.path);
+    cb.checked = isSelected;
     cb.addEventListener("change", (e) => {
       e.stopPropagation();
-      if (cb.checked) state.selectedAndroidRemoteFiles.add(item.path);
-      else state.selectedAndroidRemoteFiles.delete(item.path);
+      if (cb.checked) {
+        state.selectedAndroidRemoteFiles.add(item.path);
+        li.classList.add("selected");
+      } else {
+        state.selectedAndroidRemoteFiles.delete(item.path);
+        li.classList.remove("selected");
+      }
       updateAndroidSelectedCount();
     });
     infoDiv.appendChild(cb);
@@ -2816,8 +3175,24 @@ function renderAndroidRemoteFiles(items) {
       li.style.cursor = "pointer";
       li.title = `Click to enter ${item.name}/`;
       li.addEventListener("click", (e) => {
+        if (_justFinishedDragSelect) return;
         if (e.target.tagName === "INPUT") return;
         loadAndroidRemoteDirectory(item.path);
+      });
+    } else {
+      li.addEventListener("click", (e) => {
+        if (_justFinishedDragSelect) return;
+        if (e.target.tagName !== "INPUT") {
+          cb.checked = !cb.checked;
+          if (cb.checked) {
+            state.selectedAndroidRemoteFiles.add(item.path);
+            li.classList.add("selected");
+          } else {
+            state.selectedAndroidRemoteFiles.delete(item.path);
+            li.classList.remove("selected");
+          }
+          updateAndroidSelectedCount();
+        }
       });
     }
 
@@ -3560,11 +3935,472 @@ async function runTetherSpeedTest() {
   }
 }
 
+// =============================================================================
+// FlashDrop RAG & AI Chat Controller (Powered by Google Gemini)
+// =============================================================================
+// FlashDrop RAG & AI Chat Controller (Powered by Google Gemini)
+// =============================================================================
+const ragState = {
+  activeFileId: null,
+  activeFilename: null,
+  activeFiles: [], // Array of { fileId: string, filename: string }
+  isConfigured: false,
+  model: "gemini-3.5-flash-lite",
+  indexedFiles: new Map(),
+};
+
+async function checkRagStatus() {
+  try {
+    const res = await fetchJSON("/api/rag/status", { method: "GET" }, 5000);
+    if (res && res.ok && res.status) {
+      ragState.isConfigured = res.status.configured;
+      ragState.model = res.status.model || "gemini-3.5-flash-lite";
+
+      ragState.indexedFiles.clear();
+      (res.status.indexed_files || []).forEach((f) => {
+        ragState.indexedFiles.set(f.file_id, f);
+        if (f.filename) ragState.indexedFiles.set(f.filename, f);
+      });
+
+      const keyStatusBadge = byId("aiKeyStatusBadge");
+      const configSection = byId("aiConfigSection");
+      const modelSelect = byId("aiModelSelect");
+      if (modelSelect) modelSelect.value = ragState.model;
+
+      if (keyStatusBadge) {
+        if (ragState.isConfigured) {
+          keyStatusBadge.className = "status-badge status-active";
+          keyStatusBadge.textContent = `🟢 Key Active (${res.status.masked_api_key})`;
+        } else {
+          keyStatusBadge.className = "status-badge status-idle";
+          keyStatusBadge.textContent = "⚠️ Key Needed";
+          if (configSection) configSection.classList.remove("hidden");
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to check RAG status:", e);
+  }
+}
+
+async function saveRagConfig() {
+  const keyInput = byId("aiApiKeyInput");
+  const modelSelect = byId("aiModelSelect");
+  const saveBtn = byId("aiSaveConfigBtn");
+
+  const apiKey = (keyInput ? keyInput.value : "").trim();
+  const model = modelSelect ? modelSelect.value : "gemini-3.5-flash-lite";
+
+  if (!apiKey && !ragState.isConfigured) {
+    Toast.error("Please enter a valid Google Gemini API key.");
+    return;
+  }
+
+  if (saveBtn) setButtonLoading(saveBtn, true);
+  try {
+    const res = await fetchJSON("/api/rag/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: apiKey, model: model }),
+    });
+
+    if (res && res.ok) {
+      Toast.success("Gemini configuration saved!");
+      if (keyInput) keyInput.value = "";
+      await checkRagStatus();
+      const configSection = byId("aiConfigSection");
+      if (configSection) configSection.classList.add("hidden");
+    } else {
+      Toast.error((res && res.error) || "Failed to save configuration.");
+    }
+  } catch (e) {
+    Toast.error("Failed to connect to backend for RAG config.");
+  } finally {
+    if (saveBtn) setButtonLoading(saveBtn, false);
+  }
+}
+
+function updateAiDocBanner() {
+  const nameEl = byId("aiActiveDocName");
+  const statusEl = byId("aiDocStatusText");
+  const indexBtn = byId("aiIndexCurrentDocBtn");
+  const clearBtn = byId("aiClearCurrentDocIndexBtn");
+
+  if (!ragState.activeFiles || ragState.activeFiles.length === 0) {
+    if (nameEl) nameEl.textContent = "All Indexed Documents";
+    if (statusEl) {
+      const count = Math.floor(ragState.indexedFiles.size / 2);
+      statusEl.textContent = count > 0 ? `Querying across ${count} indexed document(s).` : "No documents indexed yet.";
+    }
+    if (indexBtn) indexBtn.style.display = "none";
+    if (clearBtn) clearBtn.style.display = "none";
+    return;
+  }
+
+  if (ragState.activeFiles.length === 1) {
+    const f = ragState.activeFiles[0];
+    const isIndexed = ragState.indexedFiles.has(f.fileId) || ragState.indexedFiles.has(f.filename);
+    if (nameEl) {
+      nameEl.textContent = f.filename || "Active Document";
+      nameEl.title = f.filename || "";
+    }
+
+    if (isIndexed) {
+      const meta = ragState.indexedFiles.get(f.fileId) || ragState.indexedFiles.get(f.filename);
+      const chunkInfo = meta && meta.chunks ? ` (${meta.chunks} chunks indexed)` : "";
+      if (statusEl) statusEl.textContent = `Ready for questions${chunkInfo}.`;
+      if (indexBtn) indexBtn.style.display = "none";
+      if (clearBtn) {
+        clearBtn.style.display = "inline-flex";
+        clearBtn.textContent = "Remove Index";
+      }
+    } else {
+      if (statusEl) statusEl.textContent = "Not indexed yet. Click 'Index Document' to prepare it for AI chat.";
+      if (indexBtn) {
+        indexBtn.style.display = "inline-flex";
+        indexBtn.disabled = false;
+        indexBtn.textContent = "⚡ Index Document";
+      }
+      if (clearBtn) clearBtn.style.display = "none";
+    }
+    return;
+  }
+
+  // Multiple files selected
+  const count = ragState.activeFiles.length;
+  const unindexed = ragState.activeFiles.filter(
+    (f) => !ragState.indexedFiles.has(f.fileId) && !ragState.indexedFiles.has(f.filename)
+  );
+  const indexedCount = count - unindexed.length;
+
+  if (nameEl) {
+    nameEl.textContent = `📚 ${count} Selected Files: ${ragState.activeFiles.map((f) => f.filename).join(", ")}`;
+    nameEl.title = ragState.activeFiles.map((f) => f.filename).join(", ");
+  }
+
+  if (unindexed.length === 0) {
+    if (statusEl) statusEl.textContent = `All ${count} selected documents indexed & ready for questions across them.`;
+    if (indexBtn) indexBtn.style.display = "none";
+    if (clearBtn) {
+      clearBtn.style.display = "inline-flex";
+      clearBtn.textContent = "Remove Indices";
+    }
+  } else {
+    if (statusEl) {
+      statusEl.textContent = `${indexedCount} of ${count} documents indexed. Click 'Index All' to index remaining ${unindexed.length}.`;
+    }
+    if (indexBtn) {
+      indexBtn.style.display = "inline-flex";
+      indexBtn.disabled = false;
+      indexBtn.textContent = `⚡ Index All (${unindexed.length})`;
+    }
+    if (clearBtn) {
+      clearBtn.style.display = indexedCount > 0 ? "inline-flex" : "none";
+      clearBtn.textContent = "Remove Indices";
+    }
+  }
+}
+
+function openAiChatForFile(fileId, filename) {
+  ragState.activeFileId = fileId;
+  ragState.activeFilename = filename;
+  ragState.activeFiles = [{ fileId: fileId, filename: filename }];
+
+  const modal = byId("aiChatModal");
+  if (modal) modal.classList.remove("hidden");
+
+  updateAiDocBanner();
+  checkRagStatus().then(() => {
+    updateAiDocBanner();
+    const isIndexed = ragState.indexedFiles.has(ragState.activeFileId) || ragState.indexedFiles.has(ragState.activeFilename);
+    if (!isIndexed && ragState.isConfigured) {
+      indexCurrentDocument();
+    }
+  });
+
+  setTimeout(() => {
+    const input = byId("aiQueryInput");
+    if (input) input.focus();
+  }, 100);
+}
+
+function openAiChatModal() {
+  const modal = byId("aiChatModal");
+  if (modal) modal.classList.remove("hidden");
+
+  // Collect all selected files across Inbox first, or Outbox
+  const selectedList = [];
+
+  if (state.selectedInbox && state.selectedInbox.size > 0) {
+    const names = Array.from(state.selectedInbox);
+    names.forEach((name) => {
+      const match = (state.inboxFiles || []).find((f) => f.name === name);
+      selectedList.push({
+        fileId: (match && match.file_id) ? match.file_id : name,
+        filename: name,
+      });
+    });
+  } else if (state.selected && state.selected.size > 0) {
+    const fids = Array.from(state.selected);
+    fids.forEach((fid) => {
+      const match = (state.outbox || []).find((f) => f.file_id === fid);
+      selectedList.push({
+        fileId: fid,
+        filename: match ? match.name : fid,
+      });
+    });
+  }
+
+  if (selectedList.length > 0) {
+    ragState.activeFiles = selectedList;
+    if (selectedList.length === 1) {
+      ragState.activeFileId = selectedList[0].fileId;
+      ragState.activeFilename = selectedList[0].filename;
+    } else {
+      ragState.activeFileId = selectedList.map((f) => f.fileId).join(",");
+      ragState.activeFilename = `${selectedList.length} Selected Files: ${selectedList.map((f) => f.filename).join(", ")}`;
+    }
+  }
+
+  updateAiDocBanner();
+  checkRagStatus().then(() => {
+    updateAiDocBanner();
+    if (ragState.activeFiles && ragState.activeFiles.length > 0 && ragState.isConfigured) {
+      const hasUnindexed = ragState.activeFiles.some(
+        (f) => !ragState.indexedFiles.has(f.fileId) && !ragState.indexedFiles.has(f.filename)
+      );
+      if (hasUnindexed) {
+        indexCurrentDocument();
+      }
+    }
+  });
+
+  setTimeout(() => {
+    const input = byId("aiQueryInput");
+    if (input) input.focus();
+  }, 100);
+}
+
+function closeAiChatModal() {
+  const modal = byId("aiChatModal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function indexCurrentDocument() {
+  if (!ragState.activeFiles || ragState.activeFiles.length === 0) return;
+  if (!ragState.isConfigured) {
+    const configSection = byId("aiConfigSection");
+    if (configSection) configSection.classList.remove("hidden");
+    Toast.error("Please enter and save your Gemini API key first.");
+    return;
+  }
+
+  const unindexed = ragState.activeFiles.filter(
+    (f) => !ragState.indexedFiles.has(f.fileId) && !ragState.indexedFiles.has(f.filename)
+  );
+  const targets = unindexed.length > 0 ? unindexed : ragState.activeFiles;
+
+  const indexBtn = byId("aiIndexCurrentDocBtn");
+  if (indexBtn) {
+    indexBtn.disabled = true;
+    indexBtn.textContent = "⏳ Indexing...";
+  }
+
+  const statusEl = byId("aiDocStatusText");
+  if (statusEl) {
+    statusEl.textContent = `⏳ Indexing ${targets.length} document(s) with Gemini...`;
+  }
+
+  try {
+    const fileIds = targets.map((f) => f.fileId);
+    const res = await fetchJSON(
+      "/api/rag/index",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          file_ids: fileIds,
+        }),
+      },
+      120000
+    );
+
+    if (res && res.ok) {
+      const totalIndexed = res.results ? res.results.length : 1;
+      Toast.success(`Indexed ${totalIndexed} document(s)!`);
+      appendAiChatMessage(
+        "assistant",
+        `📚 **${totalIndexed} document(s)** successfully indexed:\n${targets.map((f) => `• ${f.filename}`).join("\n")}\n\nYou can now ask questions across all of them!`
+      );
+      await checkRagStatus();
+      updateAiDocBanner();
+    } else {
+      Toast.error((res && res.error) || "Failed to index documents.");
+      if (indexBtn) {
+        indexBtn.disabled = false;
+        indexBtn.textContent = targets.length > 1 ? `⚡ Index All (${targets.length})` : "⚡ Index Document";
+      }
+    }
+  } catch (e) {
+    Toast.error("Indexing request failed or timed out: " + e.message);
+    if (indexBtn) {
+      indexBtn.disabled = false;
+      indexBtn.textContent = targets.length > 1 ? `⚡ Index All (${targets.length})` : "⚡ Index Document";
+    }
+  }
+}
+
+async function clearCurrentDocumentIndex() {
+  if (!ragState.activeFiles || ragState.activeFiles.length === 0) return;
+  try {
+    const ids = ragState.activeFiles.map((f) => f.fileId).join(",");
+    const res = await fetchJSON(`/api/rag/file/${encodeURIComponent(ids)}`, {
+      method: "DELETE",
+    });
+    if (res && res.ok) {
+      Toast.info("Index cleared for selected document(s).");
+      ragState.activeFiles.forEach((f) => {
+        ragState.indexedFiles.delete(f.fileId);
+        ragState.indexedFiles.delete(f.filename);
+      });
+      updateAiDocBanner();
+    }
+  } catch (e) {
+    Toast.error("Failed to delete index: " + e.message);
+  }
+}
+
+function escapeHtml(text) {
+  const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" };
+  return String(text).replace(/[&<>"']/g, (m) => map[m]);
+}
+
+function formatMarkdownBasic(text) {
+  let esc = escapeHtml(text);
+  esc = esc.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+  esc = esc.replace(/\*(.*?)\*/g, "<em>$1</em>");
+  esc = esc.replace(
+    /`([^`]+)`/g,
+    '<code style="background: rgba(255,255,255,0.1); padding: 1px 4px; border-radius: 4px; font-size: 0.85em;">$1</code>'
+  );
+  esc = esc.replace(/\n/g, "<br>");
+  return esc;
+}
+
+function appendAiChatMessage(sender, text, sources = []) {
+  const container = byId("aiChatMessages");
+  if (!container) return;
+
+  const msgDiv = document.createElement("div");
+  msgDiv.className = `ai-message ${sender === "user" ? "user-message" : "assistant-message"}`;
+
+  const bubble = document.createElement("div");
+  bubble.className = "ai-message-bubble";
+  bubble.innerHTML = formatMarkdownBasic(text);
+
+  if (sources && sources.length > 0) {
+    const citeWrap = document.createElement("div");
+    citeWrap.className = "ai-citations-wrap";
+
+    sources.forEach((s) => {
+      const chip = document.createElement("span");
+      chip.className = "ai-source-chip";
+      const pageInfo = s.page ? `p. ${s.page}` : `chunk #${s.chunk_index + 1}`;
+      chip.title = `${s.filename} (${pageInfo}):\n"${s.snippet}"`;
+      chip.innerHTML = `📄 <strong>${escapeHtml(s.filename)}</strong> (${pageInfo})`;
+      chip.addEventListener("click", () => {
+        alert(`Source from ${s.filename} (${pageInfo}):\n\n"${s.snippet}"\n\nRelevance Score: ${s.score}`);
+      });
+      citeWrap.appendChild(chip);
+    });
+    bubble.appendChild(citeWrap);
+  }
+
+  msgDiv.appendChild(bubble);
+  container.appendChild(msgDiv);
+  container.scrollTop = container.scrollHeight;
+  return msgDiv;
+}
+
+async function sendAiQuery() {
+  const input = byId("aiQueryInput");
+  const sendBtn = byId("aiSendQueryBtn");
+  if (!input) return;
+
+  const question = input.value.trim();
+  if (!question) return;
+
+  if (!ragState.isConfigured) {
+    const configSection = byId("aiConfigSection");
+    if (configSection) configSection.classList.remove("hidden");
+    Toast.error("Please configure your Gemini API Key first.");
+    return;
+  }
+
+  input.value = "";
+  input.style.height = "auto";
+
+  appendAiChatMessage("user", question);
+
+  let targetLabel = "document context";
+  if (ragState.activeFiles && ragState.activeFiles.length > 1) {
+    targetLabel = `${ragState.activeFiles.length} selected documents (${ragState.activeFiles.map((f) => f.filename).join(", ")})`;
+  } else if (ragState.activeFilename) {
+    targetLabel = `"${ragState.activeFilename}"`;
+  }
+
+  const loadingMsg = appendAiChatMessage("assistant", `⚡ *FlashDrop AI is analyzing ${targetLabel}...*`);
+
+  if (sendBtn) sendBtn.disabled = true;
+
+  try {
+    const fileIds = ragState.activeFiles && ragState.activeFiles.length > 0
+      ? ragState.activeFiles.map((f) => f.fileId)
+      : (ragState.activeFileId ? [ragState.activeFileId] : []);
+
+    const res = await fetchJSON(
+      "/api/rag/ask",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: question,
+          file_ids: fileIds,
+          file_id: ragState.activeFileId,
+        }),
+      },
+      60000
+    );
+
+    if (loadingMsg && loadingMsg.parentNode) {
+      loadingMsg.parentNode.removeChild(loadingMsg);
+    }
+
+    if (res && res.ok) {
+      appendAiChatMessage("assistant", res.answer, res.sources || []);
+      checkRagStatus().then(() => updateAiDocBanner());
+    } else {
+      appendAiChatMessage("assistant", `❌ Error: ${(res && res.error) || "Could not retrieve answer."}`);
+    }
+  } catch (e) {
+    if (loadingMsg && loadingMsg.parentNode) {
+      loadingMsg.parentNode.removeChild(loadingMsg);
+    }
+    appendAiChatMessage("assistant", `❌ Request failed: ${e.message}`);
+  } finally {
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
 
   configureDropzone();
   configureCopyButton();
   configureThemeToggle();
+
+  setupGalleryDragSelect("outboxList", "outbox");
+  setupGalleryDragSelect("inboxList", "inbox");
+  setupGalleryDragSelect("androidFilesList", "android");
 
   // Show All IPs button
   const showAllIpsBtn = byId("showAllIps");
@@ -3771,6 +4607,58 @@ window.addEventListener("DOMContentLoaded", () => {
       if (e.target === shortcutsModal) closeShortcutsModal();
     });
   }
+
+  // FlashDrop AI / RAG Chat Modal handling
+  const openAiChatBtn = byId("openAiChatBtn");
+  const openAiChatInboxBtn = byId("openAiChatInboxBtn");
+  const openAiChatOutboxBtn = byId("openAiChatOutboxBtn");
+  const closeAiChatModalBtn = byId("closeAiChatModal");
+  const aiChatModal = byId("aiChatModal");
+  const aiToggleConfigBtn = byId("aiToggleConfigBtn");
+  const aiSaveConfigBtn = byId("aiSaveConfigBtn");
+  const aiIndexCurrentDocBtn = byId("aiIndexCurrentDocBtn");
+  const aiClearCurrentDocIndexBtn = byId("aiClearCurrentDocIndexBtn");
+  const aiSendQueryBtn = byId("aiSendQueryBtn");
+  const aiQueryInput = byId("aiQueryInput");
+
+  if (openAiChatBtn) openAiChatBtn.addEventListener("click", openAiChatModal);
+  if (openAiChatInboxBtn) openAiChatInboxBtn.addEventListener("click", openAiChatModal);
+  if (openAiChatOutboxBtn) openAiChatOutboxBtn.addEventListener("click", openAiChatModal);
+
+  if (closeAiChatModalBtn && aiChatModal) {
+    closeAiChatModalBtn.addEventListener("click", closeAiChatModal);
+    aiChatModal.addEventListener("click", (e) => {
+      if (e.target === aiChatModal) closeAiChatModal();
+    });
+  }
+
+  if (aiToggleConfigBtn) {
+    aiToggleConfigBtn.addEventListener("click", () => {
+      const configSection = byId("aiConfigSection");
+      if (configSection) configSection.classList.toggle("hidden");
+    });
+  }
+
+  if (aiSaveConfigBtn) aiSaveConfigBtn.addEventListener("click", saveRagConfig);
+  if (aiIndexCurrentDocBtn) aiIndexCurrentDocBtn.addEventListener("click", indexCurrentDocument);
+  if (aiClearCurrentDocIndexBtn) aiClearCurrentDocIndexBtn.addEventListener("click", clearCurrentDocumentIndex);
+  if (aiSendQueryBtn) aiSendQueryBtn.addEventListener("click", sendAiQuery);
+
+  if (aiQueryInput) {
+    aiQueryInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendAiQuery();
+      }
+    });
+    aiQueryInput.addEventListener("input", () => {
+      aiQueryInput.style.height = "auto";
+      aiQueryInput.style.height = Math.min(aiQueryInput.scrollHeight, 120) + "px";
+    });
+  }
+
+  // Check RAG status on page load
+  checkRagStatus();
 
   // Global Keyboard Shortcuts
   document.addEventListener("keydown", handleGlobalShortcuts);

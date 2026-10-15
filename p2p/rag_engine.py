@@ -467,18 +467,62 @@ class RAGEngine:
 
         # Normalize target file identifiers
         targets: List[str] = []
-        if file_ids:
-            for fid in file_ids:
-                if fid and str(fid).strip():
-                    s = str(fid).strip()
-                    if s not in targets:
-                        targets.append(s)
-        if file_id and str(file_id).strip():
-            s = str(file_id).strip()
-            if s not in targets:
-                targets.append(s)
+        raw_candidates = (file_ids or []) + ([file_id] if file_id else [])
+        for candidate in raw_candidates:
+            if not candidate:
+                continue
+            if isinstance(candidate, str):
+                parts = [p.strip() for p in candidate.split(",") if p.strip()]
+            else:
+                parts = [str(candidate).strip()]
+            for p in parts:
+                if p and p.lower() not in ("none", "null", "undefined") and p not in targets:
+                    targets.append(p)
 
-        # 1. Retrieve candidates from SQLite first
+        q_lower = cleaned_q.lower()
+        is_system_q = any(w in q_lower for w in ("iphone", "ios", "android", "phone", "connect", "how to", "transfer", "wifi", "hotspot", "usb", "help", "with this", "flashdrop", "airdrop", "download"))
+
+        def _get_flashdrop_guide() -> str:
+            return (
+                f"You are FlashDrop AI Assistant built into FlashDrop — a high-speed peer-to-peer file transfer platform for macOS, iOS (iPhone/iPad), Android, and PC.\n\n"
+                f"=== FLASHDROP CAPABILITIES & CONNECTION GUIDE ===\n"
+                f"1. How to connect iPhone / iPad:\n"
+                f"   • Option A (Wi-Fi / Local Network):\n"
+                f"     - Ensure iPhone is connected to the same Wi-Fi as this Mac.\n"
+                f"     - Open Safari on iPhone and navigate to the Mac's IP (e.g. http://<Mac-IP>:5001 as shown on the Mac dashboard).\n"
+                f"     - You can now upload or download files directly in Safari!\n"
+                f"   • Option B (Direct USB Cable - Ultra Fast, Works without Wi-Fi):\n"
+                f"     - Step 1: Connect your iPhone to Mac with a Lightning or USB-C cable.\n"
+                f"     - Step 2: Tap 'Trust This Computer' on the iPhone screen.\n"
+                f"     - Step 3: On iPhone, open Settings > Personal Hotspot and turn ON 'Allow Others to Join' (choose 'USB Only').\n"
+                f"     - Step 4: Open Safari on iPhone and navigate to http://172.20.10.2:5001 (or the IP listed in FlashDrop's USB Cable tab).\n"
+                f"   • Option C (Native Apple AirDrop / Share Sheet):\n"
+                f"     - In FlashDrop, go to the 'USB Cable' tab > '🍏 iPhone (iOS)', select files, and click 'Share Selected Files to iPhone'.\n\n"
+                f"2. How to connect Android:\n"
+                f"   • Wi-Fi: Open Chrome on Android and visit http://<Mac-IP>:5001.\n"
+                f"   • USB Cable: Enable USB Debugging in Android Developer Settings, plug into USB, and transfer files via FlashDrop's USB tab.\n\n"
+                f"3. AI Chat & Document Analysis:\n"
+                f"   • Select files in Inbox or Outbox and click 'Ask FlashDrop AI' to search, ask questions, or locate specific slides/pages.\n\n"
+                f"=== USER QUESTION ===\n"
+                f"{cleaned_q}\n\n"
+                f"=== INSTRUCTIONS ===\n"
+                f"Provide a clear, helpful, and friendly step-by-step response to the user's question."
+            )
+
+        # If no specific documents are targeted and the user asks a system or connection question, answer with FlashDrop's built-in system guide directly
+        if not targets and is_system_q:
+            try:
+                answer = self._generate_with_fallback(_get_flashdrop_guide())
+                return {
+                    "answer": answer,
+                    "sources": [],
+                    "model": self.chat_model,
+                }
+            except Exception as e:
+                logger.error(f"Gemini generation error: {e}")
+                raise RuntimeError(f"Gemini generation failed: {e}")
+
+        # 1. Retrieve candidates from SQLite
         candidates = []
         with sqlite3.connect(self._db_path) as conn:
             cur = conn.cursor()
@@ -495,21 +539,18 @@ class RAGEngine:
 
             rows = cur.fetchall()
 
-        # If no chunks are indexed in the database
+        # If no chunks match
         if not rows:
-            if targets:
+            if not is_system_q:
                 target_names = ", ".join(f"'{t}'" for t in targets[:4])
                 more_txt = f" and {len(targets) - 4} more" if len(targets) > 4 else ""
                 return {
-                    "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet. Please wait a moment while FlashDrop prepares them.",
+                    "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet. Please click 'Index Document' to prepare them for questions.",
                     "sources": [],
                     "model": self.chat_model,
                 }
-            general_prompt = (
-                f"You are FlashDrop AI Assistant built into the FlashDrop file transfer platform.\n"
-                f"The user is asking a general question: {cleaned_q}\n\n"
-                f"Please provide an accurate, clear, and comprehensive response based on general knowledge."
-            )
+
+            general_prompt = _get_flashdrop_guide()
             try:
                 answer = self._generate_with_fallback(general_prompt)
                 return {
@@ -582,7 +623,8 @@ class RAGEngine:
             f"=== INSTRUCTIONS ===\n"
             f"1. Answer the user's question directly, accurately, and thoroughly based on the document excerpts provided above.\n"
             f"2. Explicitly cite WHICH document and WHICH slide or page number contains the answer or questions (e.g. '[8. AVERAGE_Vivek.pptx - Slide 12]').\n"
-            f"3. If the user asks whether questions, formulas, or concepts for a specific topic (e.g. 'average') exist, search the excerpts. If found in one of the documents, highlight which document and slide numbers they are on. If not found in any of the excerpts, clearly state that none of the provided documents appear to contain that topic.\n\n"
+            f"3. If the user asks whether questions, formulas, or concepts for a specific topic (e.g. 'average') exist, search the excerpts. If found in one of the documents, highlight which document and slide numbers they are on. If not found in any of the excerpts, clearly state that none of the provided documents appear to contain that topic.\n"
+            f"4. If the user asks for a specific file (e.g. 'give me remainder theorem ppt' or 'which one is the remainder one'), clearly state the matching file name prominently at the start of your response (e.g. '**The document you are looking for is: 7. REMAINDER THEOREM_Vivek.pptx**') and summarize its structure.\n\n"
             f"=== ASSISTANT RESPONSE ==="
         )
 
@@ -596,6 +638,7 @@ class RAGEngine:
         return {
             "answer": answer_text,
             "sources": sources,
+            "matched_documents": unique_docs,
             "model": self.chat_model,
         }
 

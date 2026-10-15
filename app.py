@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from flask import Flask, jsonify, render_template, request, Response, stream_with_context, send_from_directory
 
@@ -122,7 +124,8 @@ def start_timely_cleanup_worker():
         while True:
             time.sleep(30)
             try:
-                transfer_manager.prune_expired_inbox(max_age_seconds=600)
+                if transfer_manager.settings.get("auto_delete_inbox", False):
+                    transfer_manager.prune_expired_inbox(max_age_seconds=600)
             except Exception:
                 pass
 
@@ -143,6 +146,31 @@ def favicon():
     return send_from_directory(os.path.join(app.root_path, "static"), "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
 
+# Track mobile clients visiting FlashDrop on local Wi-Fi
+RECENT_MOBILE_CLIENTS: Dict[str, Dict[str, Any]] = {}
+
+
+@app.before_request
+def _track_mobile_client():
+    try:
+        c_ip = request.remote_addr
+        mac_ip = get_local_ip()
+        if c_ip and c_ip not in ("127.0.0.1", "::1", mac_ip):
+            ua = request.headers.get("User-Agent", "")
+            is_android = "android" in ua.lower()
+            is_mobile = is_android or any(k in ua.lower() for k in ("mobile", "iphone", "ipad"))
+            dev_label = "Android Phone" if is_android else ("Mobile Device" if is_mobile else "LAN Device")
+            RECENT_MOBILE_CLIENTS[c_ip] = {
+                "ip": c_ip,
+                "label": dev_label,
+                "is_android": is_android,
+                "is_mobile": is_mobile,
+                "last_seen": time.time(),
+            }
+    except Exception:
+        pass
+
+
 @app.get("/api/local-info")
 def local_info():
     ip = get_local_ip()
@@ -158,6 +186,24 @@ def local_info():
             "settings": transfer_manager.get_settings(),
         }
     )
+
+
+@app.get("/api/network/detected-clients")
+def get_detected_clients():
+    """Returns mobile client devices detected on local Wi-Fi."""
+    mac_ip = get_local_ip()
+    all_mac_ips = set(get_all_local_ips() + [mac_ip, "127.0.0.1"])
+    now = time.time()
+    valid_clients = []
+    for ip, data in list(RECENT_MOBILE_CLIENTS.items()):
+        if now - data["last_seen"] < 600 and ip not in all_mac_ips:
+            valid_clients.append(data)
+
+    return jsonify({
+        "ok": True,
+        "mac_ip": mac_ip,
+        "clients": valid_clients,
+    })
 
 
 @app.post("/api/settings")
@@ -402,14 +448,14 @@ def contact_page():
         "info_page.html",
         page_title="Contact",
         page_id="contact",
-        contact_email="pranav2410991479@gmail.com",
+        contact_email="shpranav1008@gmail.com",
     )
 
 
 @app.get("/download/<path:filename>")
 def download_file(filename: str):
     safe_name = os.path.basename(filename)
-    incoming = transfer_manager.get_incoming_file(safe_name)
+    incoming = transfer_manager.get_incoming_file(safe_name) or _find_file_info(safe_name)
     if not incoming:
         return jsonify({"error": "File not found"}), 404
 
@@ -445,7 +491,7 @@ def download_file(filename: str):
         stream_with_context(generate()),
         content_type=content_type,
         headers={
-            "Content-Disposition": f"attachment; filename={safe_name}",
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
             "Content-Length": str(file_size),
             "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
             "Pragma": "no-cache",
@@ -940,6 +986,187 @@ def usb_ios_network():
     })
 
 
+@app.get("/api/screen-mirror/status")
+def screen_mirror_status():
+    """Returns availability of screen mirror tools (scrcpy, devices, adb)."""
+    android_devs = usb_manager.get_android_devices()
+    ios_devs = usb_manager.get_ios_devices()
+    usb_android = [d for d in android_devs if d.get("connection_type") == "usb"]
+    wifi_android = [d for d in android_devs if d.get("connection_type") == "wifi"]
+    return jsonify({
+        "ok": True,
+        "scrcpy_available": usb_manager.is_scrcpy_available(),
+        "adb_available": bool(usb_manager.find_adb_path()),
+        "android_devices": android_devs,
+        "usb_android_devices": usb_android,
+        "wifi_android_devices": wifi_android,
+        "has_android": len(android_devs) > 0,
+        "has_usb_android": len(usb_android) > 0,
+        "has_ios": len(ios_devs) > 0,
+    })
+
+
+@app.post("/api/screen-mirror/launch")
+def screen_mirror_launch():
+    """
+    Launch native screen mirroring for connected Android or iPhone:
+    - android_scrcpy / scrcpy: Ultra low-latency 60 FPS mirror and control via scrcpy
+    - android_tcpip: Switch phone to wireless ADB mode (port 5555)
+    - android_connect: Connect to phone over Wi-Fi
+    - wired: iOS QuickTime Player Movie Recording session (60 FPS over USB)
+    - wireless: Native macOS Sequoia iPhone Mirroring app
+    - airplay: macOS AirPlay Receiver / AirDrop & Handoff Settings
+    """
+    data = request.get_json(silent=True) or {}
+    method = str(data.get("method", "android_scrcpy")).lower().strip()
+    serial = data.get("serial") or None
+    ip = str(data.get("ip", "")).strip()
+    port = int(data.get("port") or 5555)
+
+    try:
+        # --- Android Methods ---
+        if method in ("android_scrcpy", "scrcpy"):
+            target_serial = serial
+            if not target_serial and ip:
+                target_serial = f"{ip}:{port}" if ":" not in ip else ip
+            res = usb_manager.launch_scrcpy(
+                serial=target_serial,
+                stay_awake=data.get("stay_awake", True),
+                turn_screen_off=data.get("turn_screen_off", True),
+                power_off_on_close=data.get("power_off_on_close", True),
+                wake_device=data.get("wake_device", True),
+                max_size=int(data.get("max_size") if data.get("max_size") is not None else 1024),
+                max_fps=int(data.get("max_fps") if data.get("max_fps") is not None else 60),
+                bit_rate=str(data.get("bit_rate") or "4M"),
+                no_audio=data.get("no_audio", True),
+                video_buffer=data.get("video_buffer"),
+                connection_type=data.get("connection_type"),
+            )
+            return jsonify(res), (200 if res.get("ok") else 400)
+
+        elif method == "android_tcpip":
+            res = usb_manager.enable_wireless_adb(serial=serial, port=port)
+            return jsonify(res), (200 if res.get("ok") else 400)
+
+        elif method == "android_connect":
+            if not ip:
+                return jsonify({"ok": False, "error": "Phone IP address is required."}), 400
+            res = usb_manager.connect_wireless_adb(ip=ip, port=port)
+            return jsonify(res), (200 if res.get("ok") else 400)
+
+        # --- iOS Methods ---
+        elif method == "wired":
+            if sys.platform != "darwin":
+                return jsonify({"ok": False, "error": "QuickTime mirroring requires macOS."}), 400
+            script = 'tell application "QuickTime Player" to activate\ntell application "QuickTime Player" to new movie recording'
+            subprocess.Popen(["osascript", "-e", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return jsonify({
+                "ok": True,
+                "method": "wired",
+                "message": "QuickTime Player opened. Click the arrow (⌵) next to the Record button and select 'iPhone' under Camera & Audio to mirror at 60 FPS zero lag.",
+            })
+
+        elif method == "wireless":
+            if sys.platform != "darwin":
+                return jsonify({"ok": False, "error": "iPhone Mirroring app requires macOS."}), 400
+            subprocess.Popen(["open", "-a", "iPhone Mirroring"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return jsonify({
+                "ok": True,
+                "method": "wireless",
+                "message": "Launched macOS iPhone Mirroring. Unlock your iPhone to view and control your phone directly on your Mac screen.",
+            })
+
+        elif method == "airplay":
+            if sys.platform != "darwin":
+                return jsonify({"ok": False, "error": "AirPlay settings requires macOS."}), 400
+            subprocess.Popen(["open", "x-apple.systempreferences:com.apple.AirDrop-Handoff-Settings.extension"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return jsonify({
+                "ok": True,
+                "method": "airplay",
+                "message": "AirPlay Receiver settings opened. On your iPhone, swipe down to Control Center -> tap Screen Mirroring -> select your Mac.",
+            })
+
+        else:
+            return jsonify({"ok": False, "error": f"Unknown mirror method '{method}'"}), 400
+
+    except Exception as e:
+        logging.error(f"Failed to launch screen mirror ({method}): {e}")
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.get("/api/screen-mirror/android/frame")
+def screen_mirror_android_frame():
+    """Captures and returns the current Android screen as a PNG image for in-browser live mirroring."""
+    serial = request.args.get("serial") or None
+    frame_bytes = usb_manager.capture_android_screen(serial=serial)
+    if not frame_bytes:
+        return jsonify({"ok": False, "error": "No frame captured from Android device."}), 404
+    return Response(frame_bytes, mimetype="image/png")
+
+
+@app.post("/api/screen-mirror/android/tap")
+def screen_mirror_android_tap():
+    """Sends a mouse click / tap event to the Android device."""
+    data = request.get_json(silent=True) or {}
+    try:
+        x = int(data.get("x", 0))
+        y = int(data.get("y", 0))
+        serial = data.get("serial") or None
+        success = usb_manager.tap_android_screen(x, y, serial=serial)
+        return jsonify({"ok": success})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.post("/api/screen-mirror/android/pair")
+def screen_mirror_android_pair():
+    """Pairs with Android 11+ Wireless Debugging code."""
+    data = request.get_json(silent=True) or {}
+    target = str(data.get("target", "")).strip()
+    code = str(data.get("code", "")).strip()
+    res = usb_manager.pair_wireless_adb(target, code)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.post("/api/screen-mirror/android/wake")
+def screen_mirror_android_wake():
+    """Wakes up Android phone and dismisses lockscreen / brings up PIN prompt."""
+    data = request.get_json(silent=True) or {}
+    serial = data.get("serial") or None
+    res = usb_manager.wake_android_device(serial=serial)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.post("/api/screen-mirror/android/lock")
+def screen_mirror_android_lock():
+    """Locks Android phone and turns off screen."""
+    data = request.get_json(silent=True) or {}
+    serial = data.get("serial") or None
+    res = usb_manager.lock_android_device(serial=serial)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.post("/api/screen-mirror/android/unlock")
+def screen_mirror_android_unlock():
+    """Unlocks Android phone with PIN/password while keeping physical screen off."""
+    data = request.get_json(silent=True) or {}
+    serial = data.get("serial") or None
+    pin = str(data.get("pin", "")).strip()
+    res = usb_manager.unlock_android_device(pin=pin, serial=serial)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.post("/api/screen-mirror/android/screen-power")
+def screen_mirror_android_screen_power():
+    """Toggles physical phone screen off/on while keeping mirroring running on Mac."""
+    data = request.get_json(silent=True) or {}
+    power_mode = str(data.get("power_mode", "toggle")).lower().strip()
+    res = usb_manager.toggle_scrcpy_screen_power(power_mode=power_mode)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+
+
 # =============================================================================
 # RAG (RETRIEVAL-AUGMENTED GENERATION) & AI CHAT API ROUTES
 # =============================================================================
@@ -1046,12 +1273,31 @@ def rag_ask():
         data = {}
 
     question = str(data.get("question", "")).strip()
-    single_file_id = str(data.get("file_id", "")).strip() or None
     raw_file_ids = data.get("file_ids") or []
     if isinstance(raw_file_ids, str):
         raw_file_ids = [f.strip() for f in raw_file_ids.split(",") if f.strip()]
 
-    target_ids = list(dict.fromkeys([f for f in raw_file_ids if f] + ([single_file_id] if single_file_id else [])))
+    single_file_id = data.get("file_id")
+    extra_ids = []
+    if single_file_id:
+        if isinstance(single_file_id, str):
+            extra_ids = [f.strip() for f in single_file_id.split(",") if f.strip()]
+        elif isinstance(single_file_id, list):
+            extra_ids = [str(x).strip() for x in single_file_id if x]
+
+    def _clean_id(val: Any) -> Optional[str]:
+        if not val:
+            return None
+        s = str(val).strip()
+        if not s or s.lower() in ("none", "null", "undefined"):
+            return None
+        return s
+
+    target_ids = []
+    for item in list(raw_file_ids) + list(extra_ids):
+        cleaned = _clean_id(item)
+        if cleaned and cleaned not in target_ids:
+            target_ids.append(cleaned)
 
     if not question:
         return jsonify({"ok": False, "error": "Question is required."}), 400

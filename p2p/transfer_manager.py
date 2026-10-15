@@ -118,7 +118,30 @@ class TransferManager:
         with self._lock:
             return list(self.uploaded_files.values())
 
+    def _sync_inbox_from_disk(self) -> None:
+        try:
+            from .config import INBOX_DIR
+            if INBOX_DIR.is_dir():
+                with self._lock:
+                    for p in INBOX_DIR.iterdir():
+                        if p.is_file() and not p.name.startswith("."):
+                            file_id = p.name
+                            if file_id not in self.incoming_files:
+                                stat = p.stat()
+                                self.incoming_files[file_id] = {
+                                    "file_id": file_id,
+                                    "name": p.name,
+                                    "stored_path": str(p),
+                                    "size": stat.st_size,
+                                    "created_at": stat.st_mtime,
+                                    "status": "completed",
+                                    "peer_ip": "127.0.0.1",
+                                }
+        except Exception:
+            pass
+
     def list_inbox(self) -> list:
+        self._sync_inbox_from_disk()
         with self._lock:
             return [
                 {
@@ -132,6 +155,7 @@ class TransferManager:
             ]
 
     def get_incoming_file(self, filename: str) -> dict | None:
+        self._sync_inbox_from_disk()
         with self._lock:
             if filename in self.incoming_files:
                 meta = self.incoming_files[filename]
@@ -688,7 +712,9 @@ class TransferManager:
         return count
 
     def prune_expired_inbox(self, max_age_seconds: int = 600) -> int:
-        """Automatically remove received files older than max_age_seconds (default: 10 minutes)"""
+        """Automatically remove received files older than max_age_seconds only if enabled in settings"""
+        if not self.settings.get("auto_delete_inbox", False):
+            return 0
         now = time.time()
         removed = 0
         with self._lock:

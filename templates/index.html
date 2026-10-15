@@ -847,6 +847,274 @@
             </div>
           </section>
 
+          <!-- Android Screen Mirroring Card (Positioned immediately below Device Connection) -->
+          <section class="card mirror-card" id="mirrorSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📱</span>
+                <h3>Android Screen Mirroring</h3>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span class="status-badge status-connected" id="mirrorMasterStateBadge" style="font-size: 0.72rem; padding: 2px 8px;">Enabled</span>
+                <!-- Master ON/OFF Switch -->
+                <label class="switch" style="position: relative; display: inline-block; width: 44px; height: 24px; margin: 0; flex-shrink: 0;" title="Turn Android Screen Mirroring ON or OFF">
+                  <input type="checkbox" id="mirrorMasterToggle" checked>
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+            <p class="card-subtitle">Mirror, cast, and control your Android screen live on your Mac with zero lag</p>
+
+            <!-- Disabled State Placeholder Box (Visible when toggle is OFF) -->
+            <div id="mirrorDisabledBox" class="hidden" style="padding: 24px 16px; text-align: center; background: var(--bg-base, rgba(0,0,0,0.02)); border: 1px dashed var(--panel-border, rgba(0,0,0,0.15)); border-radius: 12px; margin-top: 10px;">
+              <span style="font-size: 2rem; display: block; margin-bottom: 6px;">📱</span>
+              <strong style="font-size: 0.95rem; color: var(--text-main); display: block; margin-bottom: 4px;">Android Screen Mirroring is Turned OFF</strong>
+              <p style="font-size: 0.8rem; color: var(--text-muted); max-width: 400px; margin: 0 auto 12px auto; line-height: 1.45;">Screen mirroring is currently disabled. Turn the switch above ON to mirror your Android phone screen to this Mac over USB or Wi-Fi.</p>
+              <button id="enableMirrorBtn" type="button" class="btn btn-primary btn-sm">⚡ Turn Mirroring ON</button>
+            </div>
+
+            <!-- Active Mirroring Body (Hidden when toggle is OFF) -->
+            <div id="mirrorActiveBody">
+              <!-- Mirror Preferences: Stealth Screen-off & Anti-Lag Options -->
+              <div class="mirror-options-box">
+                <div class="mirror-option-item" title="Full Duplex: Both phone screen and Mac mirror are simultaneously active. Touch phone screen by hand & control on Mac at the same time!">
+                  <label class="mirror-checkbox-label">
+                    <input type="checkbox" id="mirrorFullDuplex" checked />
+                    <span class="mirror-option-text">
+                      <strong>📱 Full Duplex Mode (Both Screens ON)</strong>
+                      <small>Touch phone by hand &amp; use on Mac simultaneously</small>
+                    </span>
+                  </label>
+                </div>
+                <div class="mirror-option-item" title="Locks physical phone automatically when you close the scrcpy window on your Mac.">
+                  <label class="mirror-checkbox-label">
+                    <input type="checkbox" id="mirrorPowerOffOnClose" checked />
+                    <span class="mirror-option-text">
+                      <strong>🔒 Auto-Lock on Exit</strong>
+                      <small>Locks phone when mirror window closes</small>
+                    </span>
+                  </label>
+                </div>
+                <div class="mirror-option-item" title="Ultra-smooth fluid movement with zero delay. Reduces resolution so your phone moves completely free!">
+                  <label class="mirror-checkbox-label">
+                    <input type="checkbox" id="mirrorLagFree" checked />
+                    <span class="mirror-option-text">
+                      <strong>⚡ Free Motion (Zero-Lag Mode)</strong>
+                      <small>Super-smooth fluid motion without delay</small>
+                    </span>
+                  </label>
+                </div>
+                <div class="mirror-option-item" title="Stream phone audio to Mac. Leaving this unchecked eliminates audio buffering delay!">
+                  <label class="mirror-checkbox-label">
+                    <input type="checkbox" id="mirrorAudioForward" />
+                    <span class="mirror-option-text">
+                      <strong>🔊 Forward Audio</strong>
+                      <small>Stream phone sound to Mac (adds slight delay)</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Remote Wake, Screen Power & Stealth PIN Unlock -->
+              <div class="mirror-remote-controls">
+                <div class="mirror-remote-row">
+                  <button id="wakeAndroidPhoneBtn" class="btn btn-secondary btn-sm" type="button" title="Wake phone display system">
+                    <span class="btn-icon">⚡</span>
+                    <span class="btn-text">Wake Screen</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                  <div class="screen-power-btn-group" style="display: flex; gap: 4px; background: rgba(255,255,255,0.05); padding: 3px; border-radius: 8px; border: 1px solid var(--border-color); flex: 1;">
+                    <button id="phoneScreenOffBtn" class="btn btn-secondary btn-sm" type="button" title="Screen Off: Physical phone is black, full access on Mac" style="flex: 1; height: 34px; font-size: 0.8rem; padding: 0 12px;">
+                      <span class="btn-icon">🕶️</span>
+                      <span class="btn-text">Screen Off (Mac Only)</span>
+                    </button>
+                    <button id="phoneScreenOnBtn" class="btn btn-secondary btn-sm active" type="button" title="Screen On: Both Mac and Phone move simultaneously" style="flex: 1; height: 34px; font-size: 0.8rem; padding: 0 12px;">
+                      <span class="btn-icon">💡</span>
+                      <span class="btn-text">Screen On (Both Devices)</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="mirror-remote-tip">
+                  📱 <strong>Screen Controls:</strong> Click <strong>Screen Off</strong> to keep the physical phone screen dark while accessing it through Mac. Click <strong>Screen On</strong> so both Mac and mobile move simultaneously!
+                </div>
+              </div>
+
+              <!-- Android Connection Mode Tabs -->
+              <div class="mirror-tabs">
+                <button id="mirrorAndroidTabWired" class="mirror-tab active" type="button">
+                  <span>🔌 Wired USB (scrcpy / 60 FPS)</span>
+                </button>
+                <button id="mirrorAndroidTabWireless" class="mirror-tab" type="button">
+                  <span>📶 Wireless (Wi-Fi / Hotspot)</span>
+                </button>
+              </div>
+
+              <!-- Android Tab 1: Wired USB Panel -->
+              <div id="mirrorAndroidWiredPanel" class="mirror-panel active">
+                <div class="mirror-step-box">
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">1</span>
+                    <span>Plug your Android phone into Mac with a USB cable.</span>
+                  </div>
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">2</span>
+                    <span>Turn ON <strong>USB Debugging</strong> (Settings ➔ Developer Options) and tap <strong>"Always allow"</strong> on phone.</span>
+                  </div>
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">3</span>
+                    <span>Click <strong>"Launch scrcpy (60 FPS Window)"</strong> for high-speed screen mirroring with full mouse &amp; keyboard control!</span>
+                  </div>
+                </div>
+
+                <!-- Connected USB Devices Checkbox List -->
+                <div class="mirror-device-selector-box" id="mirrorWiredDeviceBox" style="margin-top: 12px; background: rgba(59, 130, 246, 0.04); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 10px; padding: 12px 14px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <span style="font-size: 0.84rem; font-weight: 600; color: var(--text-main);">🔌 Select Connected USB Device:</span>
+                      <span id="wiredDeviceBadge" class="device-status-badge badge-checking">Checking USB...</span>
+                    </div>
+                    <button id="refreshWiredDevicesBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 3px 10px; font-size: 0.74rem;" title="Rescan for connected USB Android devices">
+                      🔄 Rescan USB
+                    </button>
+                  </div>
+
+                  <!-- Dynamic Device Checkbox Container -->
+                  <div id="mirrorWiredDeviceChecklist" class="mirror-device-checklist">
+                    <div class="device-checkbox-item selected">
+                      <input type="checkbox" id="wiredDevice_f63c104c" name="wiredDeviceItem" value="f63c104c" checked />
+                      <label for="wiredDevice_f63c104c" class="device-checkbox-label" style="cursor: pointer; width: 100%;">
+                        <strong>📱 Realme RMX3842 (f63c104c)</strong>
+                        <small>Direct USB Cable • Zero-Lag Ready</small>
+                      </label>
+                      <span class="device-status-badge badge-connected">🟢 Connected</span>
+                    </div>
+                  </div>
+
+                  <!-- Alert when no USB device is connected -->
+                  <div id="noWiredDeviceWarning" class="hidden" style="margin-top: 8px; padding: 8px 10px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; font-size: 0.76rem; color: #ef4444; line-height: 1.45;">
+                    ⚠️ <strong>No USB Android device detected.</strong> Connect your phone with a USB cable, turn ON <strong>USB Debugging</strong>, and tap <strong>"Always allow"</strong> on your phone.
+                  </div>
+                </div>
+
+                <!-- Extended Full-Width Launch scrcpy Button (Live Server Removed) -->
+                <div style="margin-top: 14px;">
+                  <button id="launchAndroidScrcpyBtn" class="btn btn-primary mirror-action-btn" type="button" style="width: 100%; height: 48px; font-size: 0.96rem; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);">
+                    <span class="btn-icon">⚡</span>
+                    <span class="btn-text">Launch scrcpy (60 FPS)</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                </div>
+                <div id="androidWiredStatusMsg" class="mirror-status-note hidden"></div>
+              </div>
+
+              <!-- Android Tab 2: Wireless Panel -->
+              <div id="mirrorAndroidWirelessPanel" class="mirror-panel hidden">
+                <div class="mirror-step-box">
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">1</span>
+                    <span>Connect phone and Mac to the <strong>same Wi-Fi or Phone Hotspot</strong>.</span>
+                  </div>
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">2</span>
+                    <span>Plug phone into Mac via USB <strong>once</strong> and click <strong>"Switch ADB to Port 5555"</strong> below (once done, you can unplug the USB cable!).</span>
+                  </div>
+                  <div class="mirror-step-item">
+                    <span class="mirror-step-num">3</span>
+                    <span>Enter your <strong>Android Phone's Wi-Fi IP</strong> and click <strong>"Connect Wi-Fi"</strong> ➔ <strong>"Mirror Wirelessly"</strong>!</span>
+                  </div>
+                </div>
+
+                <div style="margin-top: 12px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <label class="input-label" for="androidWirelessIpInput" style="margin-bottom: 0;">Android Phone IP Address</label>
+                    <button id="scanPhoneIpBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 2px 8px; font-size: 0.72rem;" title="Find phones that visited FlashDrop on Wi-Fi">
+                      🔍 Auto-Detect Phone IP
+                    </button>
+                  </div>
+
+                  <div class="connect-input-row" style="display: flex; gap: 8px;">
+                    <input type="text" id="androidWirelessIpInput" placeholder="e.g. 10.57.66.54 (Phone IP, not Mac)" class="ip-input" />
+                    <button id="connectAndroidWirelessBtn" class="btn btn-primary" type="button" style="flex-shrink: 0; min-width: 140px;">
+                      <span class="btn-text">🔗 Connect Wi-Fi</span>
+                      <span class="btn-spinner"></span>
+                    </button>
+                  </div>
+
+                  <!-- Inline Warning when user enters Mac's own IP -->
+                  <div id="macIpWarningMsg" class="hidden" style="margin-top: 6px; padding: 6px 10px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; font-size: 0.76rem; color: #ef4444; line-height: 1.4;">
+                    ⚠️ <strong>That's your Mac's IP address!</strong> Please enter your Android Phone's IP address instead.
+                  </div>
+
+                  <!-- Detected Phones Bar (Appears when mobile client is seen) -->
+                  <div id="detectedPhonesBar" class="hidden" style="margin-top: 6px; padding: 6px 10px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 6px; font-size: 0.78rem; display: flex; align-items: center; justify-content: space-between;">
+                    <span id="detectedPhonesText">📱 Found Phone:</span>
+                    <button id="useDetectedIpBtn" class="btn btn-secondary btn-xs" type="button">Use This IP</button>
+                  </div>
+                </div>
+
+                <!-- Action Buttons: Port Switch & Launch -->
+                <div class="mirror-action-grid" style="margin-top: 10px;">
+                  <button id="enableWirelessAdbBtn" class="btn btn-secondary mirror-action-btn" type="button" title="Plug USB once and click this to enable wireless ADB mode">
+                    <span class="btn-icon">⚡</span>
+                    <span class="btn-text">Switch ADB to Port 5555</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                  <button id="launchWirelessScrcpyBtn" class="btn btn-success mirror-action-btn" type="button" title="Launch wireless scrcpy window">
+                    <span class="btn-icon">🚀</span>
+                    <span class="btn-text">Mirror Wirelessly (60 FPS)</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                </div>
+                <div id="androidWirelessStatusMsg" class="mirror-status-note hidden"></div>
+
+                <!-- Collapsible Guide 1: How to find phone IP -->
+                <div style="margin-top: 12px; border-top: 1px solid var(--panel-border, rgba(255,255,255,0.08)); padding-top: 10px;">
+                  <div id="phoneIpHelpToggle" style="cursor: pointer; font-size: 0.78rem; color: #38bdf8; display: flex; align-items: center; justify-content: space-between;">
+                    <span>💡 How to find your Android phone's IP address (10 seconds)</span>
+                    <span id="phoneIpHelpArrow">▾</span>
+                  </div>
+                  <div id="phoneIpHelpBody" class="hidden" style="margin-top: 6px; padding: 8px 12px; background: rgba(56, 189, 248, 0.05); border: 1px solid rgba(56, 189, 248, 0.15); border-radius: 8px; font-size: 0.76rem; color: var(--text-muted); line-height: 1.55;">
+                    1. On your phone, open <strong>Settings ➔ Wi-Fi (or Network &amp; internet)</strong>.<br>
+                    2. Tap your connected Wi-Fi network name or gear icon ⚙️.<br>
+                    3. Look for <strong>IP address</strong> (e.g. <code>10.57.66.xx</code>).<br>
+                    4. Type that IP address into the box above and tap <strong>Connect Wi-Fi</strong>.
+                  </div>
+                </div>
+
+                <!-- Collapsible Guide 2: Android 11+ Wireless Debugging without cable -->
+                <div style="margin-top: 8px;">
+                  <div id="androidPairToggle" style="cursor: pointer; font-size: 0.78rem; color: #a78bfa; display: flex; align-items: center; justify-content: space-between;">
+                    <span>📲 Android 11+ Wireless Debugging (No USB cable needed)</span>
+                    <span id="androidPairArrow">▾</span>
+                  </div>
+                  <div id="androidPairBody" class="hidden" style="margin-top: 6px; padding: 10px 12px; background: rgba(167, 139, 250, 0.06); border: 1px solid rgba(167, 139, 250, 0.2); border-radius: 8px; font-size: 0.76rem;">
+                    <p style="margin: 0 0 8px 0; color: var(--text-muted); line-height: 1.4;">On phone: <strong>Settings ➔ Developer Options ➔ Wireless Debugging ➔ Pair device with pairing code</strong>. Enter the IP:Port and 6-digit code shown on your phone:</p>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                      <input type="text" id="androidPairTargetInput" placeholder="IP:Port (e.g. 10.57.66.54:39482)" class="ip-input" style="flex: 2; min-width: 140px; font-size: 0.76rem; padding: 6px 10px;" />
+                      <input type="text" id="androidPairCodeInput" placeholder="6-digit code" class="ip-input" style="flex: 1; min-width: 90px; font-size: 0.76rem; padding: 6px 10px;" />
+                      <button id="androidPairBtn" class="btn btn-secondary btn-sm" type="button" style="flex-shrink: 0;">
+                        <span class="btn-text">Pair</span>
+                        <span class="btn-spinner"></span>
+                      </button>
+                    </div>
+                    <div id="androidPairStatusMsg" class="mirror-status-note hidden" style="margin-top: 6px;"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Lock Screen & Shortcut Guide -->
+              <div class="mirror-hints-box">
+                <div class="mirror-hints-title">💡 How to access phone on lock screen &amp; shortcuts:</div>
+                <ul class="mirror-hints-list">
+                  <li><strong>Unlock from Mac:</strong> Simply drag up with your mouse/trackpad to reveal the PIN pad, or click <em>"Wake &amp; Open Lock Screen"</em> above.</li>
+                  <li><strong>Type PIN:</strong> Type your passcode directly using your Mac keyboard or click the number keypad on screen.</li>
+                  <li><strong>Stealth Phone:</strong> Your physical mobile screen stays completely dark, motionless, and cold on your desk while you use it.</li>
+                  <li><strong>Mac Shortcuts in Mirror Window:</strong> <code>Cmd+O</code> (Toggle physical screen ON/OFF), <code>Cmd+P</code> (Power / Sleep), <code>Cmd+H</code> (Home), <code>Cmd+B</code> (Back / Right-Click), <code>Cmd+S</code> (App Switcher), <code>Cmd+N</code> (Notifications).</li>
+                </ul>
+              </div>
+            </div>
+          </section>
+
 
           <!-- Receiver Inbox Card -->
           <section class="card inbox-card" id="inboxSection">
@@ -906,7 +1174,7 @@
           <div class="footer-section">
             <h4>Company</h4>
             <a href="{{ url_for('about_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">About</a>
-            <a href="{{ url_for('contact_page') }}" target="_blank" rel="noopener noreferrer" class="footer-link">Contact</a>
+            <a href="mailto:shpranav1008@gmail.com?subject=FlashDrop%20Inquiry" class="footer-link" title="Send email to shpranav1008@gmail.com">Contact</a>
           </div>
         </div>
         <div class="footer-socials">

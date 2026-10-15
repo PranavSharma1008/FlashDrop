@@ -36,13 +36,14 @@ done
 
 # Clean up any leftover proxy settings from previous unclean shutdown
 if command -v networksetup >/dev/null 2>&1; then
-    for svc in $(networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes'); do
+    networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes' | while IFS= read -r svc; do
+        [ -z "$svc" ] && continue
         webproxy_out=$(networksetup -getwebproxy "$svc" 2>/dev/null)
         if [[ "$webproxy_out" =~ "127.0.0.1" ]] && [[ "$webproxy_out" =~ "Enabled: Yes" ]]; then
-            networksetup -setwebproxystate "$svc" off 2>/dev/null &
-            networksetup -setsecurewebproxystate "$svc" off 2>/dev/null &
-            networksetup -setautoproxystate "$svc" off 2>/dev/null &
-            networksetup -setsocksfirewallproxystate "$svc" off 2>/dev/null &
+            networksetup -setwebproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 &
         fi
     done
     wait 2>/dev/null
@@ -70,13 +71,14 @@ cleanup() {
     # Reset all macOS network proxies directly from shell as a bulletproof safety net
     if command -v networksetup >/dev/null 2>&1; then
         echo "[FlashDrop] Restoring macOS Wi-Fi & network proxies..."
-        for svc in $(networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes'); do
-            networksetup -setwebproxystate "$svc" off 2>/dev/null &
-            networksetup -setsecurewebproxystate "$svc" off 2>/dev/null &
-            networksetup -setsocksfirewallproxystate "$svc" off 2>/dev/null &
-            networksetup -setautoproxystate "$svc" off 2>/dev/null &
+        networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes' | while IFS= read -r svc; do
+            [ -z "$svc" ] && continue
+            networksetup -setwebproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 &
+            networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
         done
-        networksetup -setnetworkserviceenabled "FlashDrop USB Tunnel" off 2>/dev/null &
+        networksetup -setnetworkserviceenabled "FlashDrop USB Tunnel" off >/dev/null 2>&1 &
         wait 2>/dev/null
     fi
     rm -f "$HOME/.flashdrop_proxy.env" 2>/dev/null

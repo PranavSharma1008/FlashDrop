@@ -614,6 +614,7 @@ function renderOutbox() {
     const link = document.createElement("a");
     link.href = "#";
     link.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    link.title = `${file.name} (${fmtBytes(file.size)})`;
     link.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -732,6 +733,7 @@ function renderInbox(files) {
     const link = document.createElement("a");
     link.href = "#";
     link.textContent = `${file.name} (${fmtBytes(file.size)})`;
+    link.title = `${file.name} (${fmtBytes(file.size)})`;
     link.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -4160,6 +4162,10 @@ function openAiChatModal() {
       ragState.activeFileId = selectedList.map((f) => f.fileId).join(",");
       ragState.activeFilename = `${selectedList.length} Selected Files: ${selectedList.map((f) => f.filename).join(", ")}`;
     }
+  } else {
+    ragState.activeFiles = [];
+    ragState.activeFileId = null;
+    ragState.activeFilename = null;
   }
 
   updateAiDocBanner();
@@ -4287,7 +4293,7 @@ function formatMarkdownBasic(text) {
   return esc;
 }
 
-function appendAiChatMessage(sender, text, sources = []) {
+function appendAiChatMessage(sender, text, sources = [], matchedDocs = []) {
   const container = byId("aiChatMessages");
   if (!container) return;
 
@@ -4298,19 +4304,41 @@ function appendAiChatMessage(sender, text, sources = []) {
   bubble.className = "ai-message-bubble";
   bubble.innerHTML = formatMarkdownBasic(text);
 
+  // If there are matched documents or sources, provide prominent 1-click Download buttons
+  const uniqueMatched = Array.from(new Set([
+    ...(matchedDocs || []),
+    ...((sources || []).map((s) => s.filename).filter(Boolean)),
+  ])).filter(Boolean);
+
+  if (uniqueMatched.length > 0 && sender !== "user") {
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "ai-doc-downloads";
+    actionsWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.1);";
+
+    uniqueMatched.forEach((dname) => {
+      const dlLink = document.createElement("a");
+      dlLink.href = `/download/${encodeURIComponent(dname)}`;
+      dlLink.download = dname;
+      dlLink.style.cssText = "display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem; padding: 5px 12px; border-radius: 6px; text-decoration: none; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.08); font-weight: 500; cursor: pointer;";
+      dlLink.innerHTML = `<span>⬇️ Download <strong>${escapeHtml(dname)}</strong></span>`;
+      actionsWrap.appendChild(dlLink);
+    });
+    bubble.appendChild(actionsWrap);
+  }
+
   if (sources && sources.length > 0) {
     const citeWrap = document.createElement("div");
     citeWrap.className = "ai-citations-wrap";
 
     sources.forEach((s) => {
-      const chip = document.createElement("span");
+      const chip = document.createElement("a");
       chip.className = "ai-source-chip";
       const pageInfo = s.page ? `p. ${s.page}` : `chunk #${s.chunk_index + 1}`;
-      chip.title = `${s.filename} (${pageInfo}):\n"${s.snippet}"`;
-      chip.innerHTML = `📄 <strong>${escapeHtml(s.filename)}</strong> (${pageInfo})`;
-      chip.addEventListener("click", () => {
-        alert(`Source from ${s.filename} (${pageInfo}):\n\n"${s.snippet}"\n\nRelevance Score: ${s.score}`);
-      });
+      chip.title = `${s.filename} (${pageInfo}):\n"${s.snippet}"\nClick to download file`;
+      chip.href = `/download/${encodeURIComponent(s.filename)}`;
+      chip.download = s.filename;
+      chip.style.textDecoration = "none";
+      chip.innerHTML = `📄 <strong>${escapeHtml(s.filename)}</strong> (${pageInfo}) ⬇️`;
       citeWrap.appendChild(chip);
     });
     bubble.appendChild(citeWrap);
@@ -4330,6 +4358,10 @@ async function sendAiQuery() {
   const question = input.value.trim();
   if (!question) return;
 
+  if (ragState.isQueryRunning) {
+    return;
+  }
+
   if (!ragState.isConfigured) {
     const configSection = byId("aiConfigSection");
     if (configSection) configSection.classList.remove("hidden");
@@ -4337,6 +4369,7 @@ async function sendAiQuery() {
     return;
   }
 
+  ragState.isQueryRunning = true;
   input.value = "";
   input.style.height = "auto";
 
@@ -4351,7 +4384,10 @@ async function sendAiQuery() {
 
   const loadingMsg = appendAiChatMessage("assistant", `⚡ *FlashDrop AI is analyzing ${targetLabel}...*`);
 
-  if (sendBtn) sendBtn.disabled = true;
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.style.opacity = "0.5";
+  }
 
   try {
     const fileIds = ragState.activeFiles && ragState.activeFiles.length > 0
@@ -4366,29 +4402,33 @@ async function sendAiQuery() {
         body: JSON.stringify({
           question: question,
           file_ids: fileIds,
-          file_id: ragState.activeFileId,
+          file_id: ragState.activeFiles && ragState.activeFiles.length === 1 ? ragState.activeFiles[0].fileId : null,
         }),
       },
       60000
     );
 
-    if (loadingMsg && loadingMsg.parentNode) {
-      loadingMsg.parentNode.removeChild(loadingMsg);
+    if (loadingMsg) {
+      loadingMsg.remove();
     }
 
     if (res && res.ok) {
-      appendAiChatMessage("assistant", res.answer, res.sources || []);
+      appendAiChatMessage("assistant", res.answer, res.sources || [], res.matched_documents || []);
       checkRagStatus().then(() => updateAiDocBanner());
     } else {
       appendAiChatMessage("assistant", `❌ Error: ${(res && res.error) || "Could not retrieve answer."}`);
     }
   } catch (e) {
-    if (loadingMsg && loadingMsg.parentNode) {
-      loadingMsg.parentNode.removeChild(loadingMsg);
+    if (loadingMsg) {
+      loadingMsg.remove();
     }
     appendAiChatMessage("assistant", `❌ Request failed: ${e.message}`);
   } finally {
-    if (sendBtn) sendBtn.disabled = false;
+    ragState.isQueryRunning = false;
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.style.opacity = "1";
+    }
   }
 }
 
@@ -4648,7 +4688,9 @@ window.addEventListener("DOMContentLoaded", () => {
     aiQueryInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        sendAiQuery();
+        if (!ragState.isQueryRunning) {
+          sendAiQuery();
+        }
       }
     });
     aiQueryInput.addEventListener("input", () => {
@@ -4918,6 +4960,641 @@ window.addEventListener("DOMContentLoaded", () => {
       scanUsbDevices(false);
     }
   }, 6000);
+
+  // =========================================================================
+  // Android Screen Mirroring Controls (with Master ON/OFF Switch)
+  // =========================================================================
+  const mirrorMasterToggle = byId("mirrorMasterToggle");
+  const mirrorMasterStateBadge = byId("mirrorMasterStateBadge");
+  const mirrorDisabledBox = byId("mirrorDisabledBox");
+  const mirrorActiveBody = byId("mirrorActiveBody");
+  const enableMirrorBtn = byId("enableMirrorBtn");
+
+  function setMirrorMasterState(enabled) {
+    if (mirrorMasterToggle) mirrorMasterToggle.checked = enabled;
+    if (mirrorMasterStateBadge) {
+      mirrorMasterStateBadge.textContent = enabled ? "Enabled" : "Disabled";
+      mirrorMasterStateBadge.className = enabled
+        ? "status-badge status-connected"
+        : "status-badge status-disconnected";
+    }
+    if (enabled) {
+      mirrorDisabledBox?.classList.add("hidden");
+      mirrorActiveBody?.classList.remove("hidden");
+    } else {
+      stopWebMirror();
+      mirrorDisabledBox?.classList.remove("hidden");
+      mirrorActiveBody?.classList.add("hidden");
+    }
+  }
+
+  if (mirrorMasterToggle) {
+    mirrorMasterToggle.addEventListener("change", () => {
+      setMirrorMasterState(mirrorMasterToggle.checked);
+      if (mirrorMasterToggle.checked) {
+        Toast.success("Android Screen Mirroring turned ON");
+      } else {
+        Toast.info("Android Screen Mirroring turned OFF");
+      }
+    });
+  }
+
+  if (enableMirrorBtn) {
+    enableMirrorBtn.addEventListener("click", () => {
+      setMirrorMasterState(true);
+      Toast.success("Android Screen Mirroring turned ON");
+    });
+  }
+
+  // --- Android Mode Tabs (Wired vs Wireless) ---
+  const mirrorAndroidTabWired = byId("mirrorAndroidTabWired");
+  const mirrorAndroidTabWireless = byId("mirrorAndroidTabWireless");
+  const mirrorAndroidWiredPanel = byId("mirrorAndroidWiredPanel");
+  const mirrorAndroidWirelessPanel = byId("mirrorAndroidWirelessPanel");
+  const launchAndroidScrcpyBtn = byId("launchAndroidScrcpyBtn");
+  const toggleAndroidWebMirrorBtn = byId("toggleAndroidWebMirrorBtn");
+  const closeAndroidWebMirrorBtn = byId("closeAndroidWebMirrorBtn");
+  const androidWebMirrorBox = byId("androidWebMirrorBox");
+  const androidWebMirrorImg = byId("androidWebMirrorImg");
+  const androidWiredStatusMsg = byId("androidWiredStatusMsg");
+
+  const enableWirelessAdbBtn = byId("enableWirelessAdbBtn");
+  const connectAndroidWirelessBtn = byId("connectAndroidWirelessBtn");
+  const launchWirelessScrcpyBtn = byId("launchWirelessScrcpyBtn");
+  const androidWirelessIpInput = byId("androidWirelessIpInput");
+  const androidWirelessStatusMsg = byId("androidWirelessStatusMsg");
+
+  function switchAndroidMirrorTab(mode) {
+    if (mode === "wired") {
+      mirrorAndroidTabWired?.classList.add("active");
+      mirrorAndroidTabWireless?.classList.remove("active");
+      mirrorAndroidWiredPanel?.classList.add("active");
+      mirrorAndroidWiredPanel?.classList.remove("hidden");
+      mirrorAndroidWirelessPanel?.classList.remove("active");
+      mirrorAndroidWirelessPanel?.classList.add("hidden");
+    } else {
+      mirrorAndroidTabWireless?.classList.add("active");
+      mirrorAndroidTabWired?.classList.remove("active");
+      mirrorAndroidWirelessPanel?.classList.add("active");
+      mirrorAndroidWirelessPanel?.classList.remove("hidden");
+      mirrorAndroidWiredPanel?.classList.remove("active");
+      mirrorAndroidWiredPanel?.classList.add("hidden");
+    }
+  }
+
+  if (mirrorAndroidTabWired) {
+    mirrorAndroidTabWired.addEventListener("click", () => {
+      switchAndroidMirrorTab("wired");
+      fetchWiredDevices();
+    });
+  }
+  if (mirrorAndroidTabWireless) {
+    mirrorAndroidTabWireless.addEventListener("click", () => switchAndroidMirrorTab("wireless"));
+  }
+
+  // General Screen Mirror Launch helper
+  async function launchScreenMirror(params, btnElement, statusElement) {
+    if (btnElement) setButtonLoading(btnElement, true);
+    if (statusElement) {
+      statusElement.classList.add("hidden");
+      statusElement.classList.remove("error");
+    }
+
+    try {
+      const res = await fetch("/api/screen-mirror/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(typeof params === "string" ? { method: params } : params),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        Toast.success(data.message || "Launched successfully!");
+        if (statusElement) {
+          statusElement.textContent = `✅ ${data.message}`;
+          statusElement.classList.remove("hidden");
+        }
+      } else {
+        const errMsg = data.error || "Failed to launch screen mirroring.";
+        Toast.error(errMsg);
+        if (statusElement) {
+          statusElement.textContent = `⚠️ ${errMsg}`;
+          statusElement.classList.remove("hidden");
+          statusElement.classList.add("error");
+        }
+      }
+    } catch (err) {
+      Toast.error(`Connection error: ${err.message}`);
+      if (statusElement) {
+        statusElement.textContent = `❌ ${err.message}`;
+        statusElement.classList.remove("hidden");
+        statusElement.classList.add("error");
+      }
+    } finally {
+      if (btnElement) setButtonLoading(btnElement, false);
+    }
+  }
+
+  // Mirror Configuration & Performance Helper
+  function getMirrorOptions() {
+    const fullDuplex = document.getElementById("mirrorFullDuplex")?.checked ?? true;
+    const powerOffOnClose = document.getElementById("mirrorPowerOffOnClose")?.checked ?? true;
+    const lagFree = document.getElementById("mirrorLagFree")?.checked ?? true;
+    const audioForward = document.getElementById("mirrorAudioForward")?.checked ?? false;
+
+    // In Full Duplex mode, phone screen stays ON (turn_screen_off = false).
+    // If Full Duplex is unchecked, Stealth Mode is used (turn_screen_off = true).
+    const turnScreenOff = !fullDuplex;
+
+    // Save preferences
+    try {
+      localStorage.setItem("mirror_full_duplex", fullDuplex ? "1" : "0");
+      localStorage.setItem("mirror_power_off_on_close", powerOffOnClose ? "1" : "0");
+      localStorage.setItem("mirror_lag_free", lagFree ? "1" : "0");
+      localStorage.setItem("mirror_audio_forward", audioForward ? "1" : "0");
+    } catch (_) {}
+
+    return {
+      turn_screen_off: turnScreenOff,
+      power_off_on_close: powerOffOnClose,
+      stay_awake: true,
+      wake_device: true,
+      no_audio: !audioForward,
+      max_fps: lagFree ? 60 : 0,
+      max_size: lagFree ? 1024 : 0, // 1024 for lightning-fast, zero-delay free movement without encoder bottleneck
+      bit_rate: lagFree ? "4M" : "10M",
+      video_buffer: 0,
+    };
+  }
+
+  // Restore mirror preferences from localStorage
+  try {
+    const sFullDuplex = localStorage.getItem("mirror_full_duplex");
+    if (sFullDuplex !== null && document.getElementById("mirrorFullDuplex")) {
+      document.getElementById("mirrorFullDuplex").checked = sFullDuplex === "1";
+    }
+    const sPowerOff = localStorage.getItem("mirror_power_off_on_close");
+    if (sPowerOff !== null && document.getElementById("mirrorPowerOffOnClose")) {
+      document.getElementById("mirrorPowerOffOnClose").checked = sPowerOff === "1";
+    }
+    const sLagFree = localStorage.getItem("mirror_lag_free");
+    if (sLagFree !== null && document.getElementById("mirrorLagFree")) {
+      document.getElementById("mirrorLagFree").checked = sLagFree === "1";
+    }
+    const sAudio = localStorage.getItem("mirror_audio_forward");
+    if (sAudio !== null && document.getElementById("mirrorAudioForward")) {
+      document.getElementById("mirrorAudioForward").checked = sAudio === "1";
+    }
+  } catch (_) {}
+
+  // Add change listeners to update localStorage on toggle
+  ["mirrorFullDuplex", "mirrorPowerOffOnClose", "mirrorLagFree", "mirrorAudioForward"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", () => {
+        getMirrorOptions();
+      });
+    }
+  });
+
+  // Android: Wired USB Device Checklist
+  const mirrorWiredDeviceChecklist = byId("mirrorWiredDeviceChecklist");
+  const wiredDeviceBadge = byId("wiredDeviceBadge");
+  const noWiredDeviceWarning = byId("noWiredDeviceWarning");
+  const refreshWiredDevicesBtn = byId("refreshWiredDevicesBtn");
+
+  function getSelectedWiredSerial() {
+    const checked = document.querySelector('input[name="wiredDeviceItem"]:checked');
+    if (checked && checked.value) return checked.value.trim();
+    const first = document.querySelector('input[name="wiredDeviceItem"]');
+    return first ? first.value.trim() : "";
+  }
+
+  async function fetchWiredDevices() {
+    if (!mirrorWiredDeviceChecklist) return;
+    try {
+      const res = await fetch("/api/screen-mirror/status");
+      const data = await res.json();
+      if (!data.ok) return;
+
+      const allAndroid = data.android_devices || [];
+      const usbDevices = allAndroid.filter((d) => d.connection_type === "usb");
+
+      const currentSelection = getSelectedWiredSerial();
+      mirrorWiredDeviceChecklist.innerHTML = "";
+
+      if (usbDevices.length === 0) {
+        if (wiredDeviceBadge) {
+          wiredDeviceBadge.textContent = "No USB Phone";
+          wiredDeviceBadge.className = "device-status-badge badge-disconnected";
+        }
+        noWiredDeviceWarning?.classList.remove("hidden");
+      } else {
+        noWiredDeviceWarning?.classList.add("hidden");
+
+        usbDevices.forEach((dev, idx) => {
+          const isSelected = currentSelection ? currentSelection === dev.serial : idx === 0;
+          const card = document.createElement("div");
+          card.className = `device-checkbox-item ${isSelected ? "selected" : ""}`;
+
+          const inputId = `wiredDev_${dev.serial.replace(/[^a-zA-Z0-9]/g, "_")}`;
+          const modelName = dev.model || dev.name || "Android Phone";
+
+          card.innerHTML = `
+            <input type="checkbox" id="${inputId}" name="wiredDeviceItem" value="${dev.serial}" ${isSelected ? "checked" : ""} />
+            <label for="${inputId}" class="device-checkbox-label" style="cursor: pointer; width: 100%;">
+              <strong>📱 ${modelName} (${dev.serial})</strong>
+              <small>Direct USB Cable • Zero-Lag Ready</small>
+            </label>
+            <span class="device-status-badge badge-connected">🟢 Connected</span>
+          `;
+
+          // Radio-like behavior for device checkboxes
+          const input = card.querySelector("input");
+          input.addEventListener("change", (e) => {
+            if (e.target.checked) {
+              document.querySelectorAll('input[name="wiredDeviceItem"]').forEach((other) => {
+                if (other !== e.target) {
+                  other.checked = false;
+                  other.closest(".device-checkbox-item")?.classList.remove("selected");
+                }
+              });
+              card.classList.add("selected");
+            } else {
+              e.target.checked = true;
+              card.classList.add("selected");
+            }
+          });
+
+          card.addEventListener("click", (e) => {
+            if (e.target.tagName !== "INPUT" && e.target.tagName !== "LABEL") {
+              input.checked = true;
+              input.dispatchEvent(new Event("change"));
+            }
+          });
+
+          mirrorWiredDeviceChecklist.appendChild(card);
+        });
+
+        if (wiredDeviceBadge) {
+          wiredDeviceBadge.textContent = `🟢 Connected (${usbDevices.length})`;
+          wiredDeviceBadge.className = "device-status-badge badge-connected";
+        }
+      }
+    } catch (err) {
+      console.debug("Failed fetching wired mirror devices:", err);
+    }
+  }
+
+  if (refreshWiredDevicesBtn) {
+    refreshWiredDevicesBtn.addEventListener("click", () => {
+      fetchWiredDevices();
+      Toast.info("Rescanning connected USB devices...");
+    });
+  }
+
+  // Initial fetch on script load & polling
+  fetchWiredDevices();
+  setInterval(() => {
+    if (document.visibilityState === "visible" && mirrorAndroidTabWired?.classList.contains("active")) {
+      fetchWiredDevices();
+    }
+  }, 4000);
+
+  // Android: Remote Phone Controls (Wake & Stealth PIN Unlock)
+  const wakeAndroidPhoneBtn = byId("wakeAndroidPhoneBtn");
+  if (wakeAndroidPhoneBtn) {
+    wakeAndroidPhoneBtn.addEventListener("click", async () => {
+      setButtonLoading(wakeAndroidPhoneBtn, true);
+      const isWired = mirrorAndroidTabWired?.classList.contains("active");
+      const serial = isWired
+        ? (getSelectedWiredSerial() || undefined)
+        : (androidWirelessIpInput?.value?.trim() || undefined);
+      try {
+        const res = await fetch("/api/screen-mirror/android/wake", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ serial }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          Toast.success("Phone display woken up!");
+        } else {
+          Toast.error(data.error || "Failed to wake phone.");
+        }
+      } catch (err) {
+        Toast.error(`Wake error: ${err.message}`);
+      } finally {
+        setButtonLoading(wakeAndroidPhoneBtn, false);
+      }
+    });
+  }
+
+  // Physical Screen Off / On Toggle (Keep scrcpy active on Mac)
+  const phoneScreenOffBtn = byId("phoneScreenOffBtn");
+  const phoneScreenOnBtn = byId("phoneScreenOnBtn");
+
+  async function setScreenPower(mode, btnElement) {
+    if (btnElement) setButtonLoading(btnElement, true);
+    try {
+      const res = await fetch("/api/screen-mirror/android/screen-power", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ power_mode: mode }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (mode === "off") {
+          phoneScreenOffBtn?.classList.add("active");
+          phoneScreenOnBtn?.classList.remove("active");
+          Toast.success("🕶️ Phone screen turned OFF. Full access continues through your Mac!");
+        } else {
+          phoneScreenOnBtn?.classList.add("active");
+          phoneScreenOffBtn?.classList.remove("active");
+          Toast.success("💡 Phone screen turned ON. Both devices can move simultaneously!");
+        }
+      } else {
+        Toast.error(data.error || "Failed to toggle screen power.");
+      }
+    } catch (err) {
+      Toast.error(`Screen power error: ${err.message}`);
+    } finally {
+      if (btnElement) setButtonLoading(btnElement, false);
+    }
+  }
+
+  if (phoneScreenOffBtn) {
+    phoneScreenOffBtn.addEventListener("click", () => setScreenPower("off", phoneScreenOffBtn));
+  }
+  if (phoneScreenOnBtn) {
+    phoneScreenOnBtn.addEventListener("click", () => setScreenPower("on", phoneScreenOnBtn));
+  }
+
+  // Android: Launch scrcpy (Wired)
+  if (launchAndroidScrcpyBtn) {
+    launchAndroidScrcpyBtn.addEventListener("click", () => {
+      const selectedSerial = getSelectedWiredSerial();
+      if (!selectedSerial) {
+        Toast.error("No USB device selected. Please connect your phone with a USB cable.");
+        noWiredDeviceWarning?.classList.remove("hidden");
+        return;
+      }
+      const opts = getMirrorOptions();
+      launchScreenMirror({
+        method: "android_scrcpy",
+        connection_type: "usb",
+        serial: selectedSerial,
+        ...opts,
+      }, launchAndroidScrcpyBtn, androidWiredStatusMsg);
+    });
+  }
+
+  // Android: Live Web Mirror In-Browser stream
+  let _webMirrorRunning = false;
+  function startWebMirror() {
+    if (!androidWebMirrorBox || !androidWebMirrorImg) return;
+    androidWebMirrorBox.classList.remove("hidden");
+    _webMirrorRunning = true;
+
+    function fetchNextFrame() {
+      if (!_webMirrorRunning || androidWebMirrorBox.classList.contains("hidden")) return;
+      const img = new Image();
+      const timestamp = Date.now();
+      img.onload = () => {
+        if (_webMirrorRunning) {
+          androidWebMirrorImg.src = img.src;
+          setTimeout(fetchNextFrame, 180);
+        }
+      };
+      img.onerror = () => {
+        if (_webMirrorRunning) {
+          setTimeout(fetchNextFrame, 750);
+        }
+      };
+      img.src = `/api/screen-mirror/android/frame?_t=${timestamp}`;
+    }
+
+    fetchNextFrame();
+  }
+
+  function stopWebMirror() {
+    _webMirrorRunning = false;
+    if (androidWebMirrorBox) androidWebMirrorBox.classList.add("hidden");
+  }
+
+  if (toggleAndroidWebMirrorBtn) {
+    toggleAndroidWebMirrorBtn.addEventListener("click", () => {
+      if (androidWebMirrorBox?.classList.contains("hidden")) {
+        startWebMirror();
+      } else {
+        stopWebMirror();
+      }
+    });
+  }
+
+  if (closeAndroidWebMirrorBtn) {
+    closeAndroidWebMirrorBtn.addEventListener("click", stopWebMirror);
+  }
+
+  // Click on Web Mirror sends touch tap to phone
+  if (androidWebMirrorImg) {
+    androidWebMirrorImg.addEventListener("click", async (e) => {
+      const rect = androidWebMirrorImg.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
+      const naturalW = androidWebMirrorImg.naturalWidth || rect.width;
+      const naturalH = androidWebMirrorImg.naturalHeight || rect.height;
+
+      const phoneX = Math.round((clickX / rect.width) * naturalW);
+      const phoneY = Math.round((clickY / rect.height) * naturalH);
+
+      try {
+        await fetch("/api/screen-mirror/android/tap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ x: phoneX, y: phoneY }),
+        });
+      } catch (tapErr) {
+        // silent tap failure
+      }
+    });
+  }
+
+  // Android: Enable Wireless ADB (Switch port 5555)
+  if (enableWirelessAdbBtn) {
+    enableWirelessAdbBtn.addEventListener("click", () => {
+      launchScreenMirror({ method: "android_tcpip" }, enableWirelessAdbBtn, androidWirelessStatusMsg);
+    });
+  }
+
+  // Android: Connect Wireless ADB via IP
+  if (connectAndroidWirelessBtn) {
+    connectAndroidWirelessBtn.addEventListener("click", () => {
+      const ip = androidWirelessIpInput?.value?.trim() || "";
+      if (!ip) {
+        Toast.error("Enter your Android phone's Wi-Fi IP address.");
+        androidWirelessIpInput?.focus();
+        return;
+      }
+      launchScreenMirror({ method: "android_connect", ip }, connectAndroidWirelessBtn, androidWirelessStatusMsg);
+    });
+  }
+
+  // Android: Launch Wireless scrcpy
+  if (launchWirelessScrcpyBtn) {
+    launchWirelessScrcpyBtn.addEventListener("click", () => {
+      const ip = androidWirelessIpInput?.value?.trim() || "";
+      const opts = getMirrorOptions();
+      launchScreenMirror(
+        {
+          method: "android_scrcpy",
+          connection_type: "wifi",
+          ip,
+          ...opts,
+        },
+        launchWirelessScrcpyBtn,
+        androidWirelessStatusMsg
+      );
+    });
+  }
+
+  // Inline Warning & Validation when user enters Mac's own IP
+  const macIpWarningMsg = byId("macIpWarningMsg");
+  function checkAndroidIpInput() {
+    const val = androidWirelessIpInput?.value?.trim() || "";
+    const hostOnly = val.split(":")[0];
+    const macIp = state.localUrl ? state.localUrl.split(":")[0] : "";
+    if (hostOnly && (hostOnly === macIp || hostOnly === "127.0.0.1" || hostOnly === "localhost")) {
+      macIpWarningMsg?.classList.remove("hidden");
+      if (connectAndroidWirelessBtn) connectAndroidWirelessBtn.disabled = true;
+    } else {
+      macIpWarningMsg?.classList.add("hidden");
+      if (connectAndroidWirelessBtn) connectAndroidWirelessBtn.disabled = false;
+    }
+  }
+
+  if (androidWirelessIpInput) {
+    androidWirelessIpInput.addEventListener("input", checkAndroidIpInput);
+  }
+
+  // Auto-Detect Phone IP
+  const scanPhoneIpBtn = byId("scanPhoneIpBtn");
+  const detectedPhonesBar = byId("detectedPhonesBar");
+  const detectedPhonesText = byId("detectedPhonesText");
+  const useDetectedIpBtn = byId("useDetectedIpBtn");
+  let _lastDetectedPhoneIp = "";
+
+  async function checkDetectedClients(notify = false) {
+    try {
+      const res = await fetch("/api/network/detected-clients");
+      const data = await res.json();
+      if (res.ok && data.clients && data.clients.length > 0) {
+        const phone = data.clients[0];
+        _lastDetectedPhoneIp = phone.ip;
+        if (detectedPhonesText) {
+          detectedPhonesText.textContent = `📱 Found ${phone.label}: ${phone.ip}`;
+        }
+        detectedPhonesBar?.classList.remove("hidden");
+        if (notify) Toast.success(`Found ${phone.label} at ${phone.ip}!`);
+      } else {
+        if (notify) {
+          Toast.info("No phones detected yet. Open FlashDrop on your phone or check phone Settings > Wi-Fi.");
+        }
+      }
+    } catch (e) {
+      if (notify) Toast.error("Failed scanning local Wi-Fi.");
+    }
+  }
+
+  if (scanPhoneIpBtn) {
+    scanPhoneIpBtn.addEventListener("click", () => checkDetectedClients(true));
+  }
+  if (useDetectedIpBtn) {
+    useDetectedIpBtn.addEventListener("click", () => {
+      if (_lastDetectedPhoneIp && androidWirelessIpInput) {
+        androidWirelessIpInput.value = _lastDetectedPhoneIp;
+        checkAndroidIpInput();
+        Toast.info(`Filled phone IP: ${_lastDetectedPhoneIp}`);
+      }
+    });
+  }
+
+  // Collapsible: Phone IP Guide
+  const phoneIpHelpToggle = byId("phoneIpHelpToggle");
+  const phoneIpHelpBody = byId("phoneIpHelpBody");
+  const phoneIpHelpArrow = byId("phoneIpHelpArrow");
+  if (phoneIpHelpToggle && phoneIpHelpBody) {
+    phoneIpHelpToggle.addEventListener("click", () => {
+      const isHidden = phoneIpHelpBody.classList.toggle("hidden");
+      if (phoneIpHelpArrow) phoneIpHelpArrow.textContent = isHidden ? "▾" : "▴";
+    });
+  }
+
+  // Collapsible: Android 11+ Pairing
+  const androidPairToggle = byId("androidPairToggle");
+  const androidPairBody = byId("androidPairBody");
+  const androidPairArrow = byId("androidPairArrow");
+  if (androidPairToggle && androidPairBody) {
+    androidPairToggle.addEventListener("click", () => {
+      const isHidden = androidPairBody.classList.toggle("hidden");
+      if (androidPairArrow) androidPairArrow.textContent = isHidden ? "▾" : "▴";
+    });
+  }
+
+  // Android 11+ Pair Button
+  const androidPairBtn = byId("androidPairBtn");
+  const androidPairTargetInput = byId("androidPairTargetInput");
+  const androidPairCodeInput = byId("androidPairCodeInput");
+  const androidPairStatusMsg = byId("androidPairStatusMsg");
+  if (androidPairBtn) {
+    androidPairBtn.addEventListener("click", async () => {
+      const target = androidPairTargetInput?.value?.trim() || "";
+      const code = androidPairCodeInput?.value?.trim() || "";
+      if (!target || !code) {
+        Toast.error("Enter both IP:Port and 6-digit Pairing Code.");
+        return;
+      }
+      setButtonLoading(androidPairBtn, true);
+      if (androidPairStatusMsg) androidPairStatusMsg.classList.add("hidden");
+
+      try {
+        const res = await fetch("/api/screen-mirror/android/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target, code }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          Toast.success(data.message || "Successfully paired!");
+          if (androidPairStatusMsg) {
+            androidPairStatusMsg.textContent = `✅ ${data.message}`;
+            androidPairStatusMsg.classList.remove("hidden", "error");
+          }
+          if (androidWirelessIpInput) {
+            androidWirelessIpInput.value = target.split(":")[0];
+          }
+        } else {
+          const err = data.error || "Pairing failed.";
+          Toast.error(err);
+          if (androidPairStatusMsg) {
+            androidPairStatusMsg.textContent = `⚠️ ${err}`;
+            androidPairStatusMsg.classList.remove("hidden");
+            androidPairStatusMsg.classList.add("error");
+          }
+        }
+      } catch (err) {
+        Toast.error(`Pairing error: ${err.message}`);
+      } finally {
+        setButtonLoading(androidPairBtn, false);
+      }
+    });
+  }
+
+  // Periodic check for detected mobile clients
+  setInterval(() => {
+    if (state.connectionMode === "wifi" || mirrorAndroidTabWireless?.classList.contains("active")) {
+      checkDetectedClients(false);
+    }
+  }, 8000);
 
   bootstrap().catch((err) => {
     Toast.error(err.message);

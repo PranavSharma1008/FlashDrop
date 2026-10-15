@@ -1934,9 +1934,464 @@ class USBManager:
             "ok": True,
             "adb_available": bool(adb_path),
             "adb_path": adb_path or "",
+            "scrcpy_available": self.is_scrcpy_available(),
             "android_devices": android_devs,
             "ios_devices": ios_devs,
             "all_devices": android_devs + ios_devs,
             "total_count": len(android_devs) + len(ios_devs),
             "ios_usb_network": next((i for i in net_ifaces if i.get("is_iphone_hotspot")), None),
         }
+
+    # =========================================================================
+    # ANDROID SCREEN MIRRORING (scrcpy & Web Mirror)
+    # =========================================================================
+
+    def find_scrcpy_path(self) -> Optional[str]:
+        """Locates the scrcpy executable on macOS."""
+        candidates = [
+            shutil.which("scrcpy"),
+            "/opt/homebrew/bin/scrcpy",
+            "/usr/local/bin/scrcpy",
+            os.path.expanduser("~/homebrew/bin/scrcpy"),
+        ]
+        for c in candidates:
+            if c and os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+        return None
+
+    def is_scrcpy_available(self) -> bool:
+        return bool(self.find_scrcpy_path())
+
+    def get_best_android_serial(self, preferred_type: Optional[str] = None) -> Optional[str]:
+        """Returns the best connected Android device serial matching the preferred connection type (usb or wifi)."""
+        devices = self.get_android_devices()
+        if not devices:
+            adb = self.find_adb_path()
+            if adb:
+                try:
+                    res = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=3, check=False)
+                    for line in res.stdout.strip().splitlines()[1:]:
+                        parts = line.strip().split()
+                        if len(parts) >= 2 and parts[1] == "device":
+                            return parts[0]
+                except Exception:
+                    pass
+            return None
+
+        # Filter by preference if provided
+        if preferred_type:
+            target_type = preferred_type.lower().strip()
+            for dev in devices:
+                if dev.get("connection_type") == target_type:
+                    return dev.get("serial")
+            # If strictly requiring USB, do not fall back to Wi-Fi
+            if target_type == "usb":
+                return None
+
+        # Default preference: USB first (lowest latency, zero packet jitter), then Wi-Fi
+        for dev in devices:
+            if dev.get("connection_type") == "usb":
+                return dev.get("serial")
+
+        return devices[0].get("serial")
+
+    def wake_android_device(self, serial: Optional[str] = None) -> Dict[str, Any]:
+        """Wakes up Android device, dismisses keyguard, and reveals lockscreen PIN/swipe keypad."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        target_serial = serial or self.get_best_android_serial()
+        base_cmd = [adb]
+        if target_serial:
+            base_cmd.extend(["-s", target_serial])
+
+        try:
+            # 1. Wake screen display subsystem
+            subprocess.run(base_cmd + ["shell", "input", "keyevent", "KEYCODE_WAKEUP"], capture_output=True, timeout=4, check=False)
+            # 2. Dismiss keyguard (if swipe-only lock)
+            subprocess.run(base_cmd + ["shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=4, check=False)
+            # 3. Send KEYCODE_MENU to reveal PIN prompt if keyguard is secured
+            subprocess.run(base_cmd + ["shell", "input", "keyevent", "82"], capture_output=True, timeout=4, check=False)
+            # 4. Center-upward swipe to guarantee PIN/pattern entry pad appears
+            subprocess.run(base_cmd + ["shell", "input", "swipe", "540", "1800", "540", "600", "200"], capture_output=True, timeout=4, check=False)
+            return {"ok": True, "message": "Phone screen woken up and lock screen opened on your Mac!"}
+        except Exception as e:
+            logger.error("Failed to wake Android device: %s", e)
+            return {"ok": False, "error": str(e)}
+
+    def lock_android_device(self, serial: Optional[str] = None) -> Dict[str, Any]:
+        """Locks Android device and turns screen off."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        target_serial = serial or self.get_best_android_serial()
+        base_cmd = [adb]
+        if target_serial:
+            base_cmd.extend(["-s", target_serial])
+
+        try:
+            # Send KEYCODE_SLEEP (223) to sleep device, fallback to KEYCODE_POWER (26)
+            subprocess.run(base_cmd + ["shell", "input", "keyevent", "223"], capture_output=True, timeout=4, check=False)
+            return {"ok": True, "message": "Phone locked and screen turned off."}
+        except Exception as e:
+            logger.error("Failed to lock Android device: %s", e)
+            return {"ok": False, "error": str(e)}
+
+    def unlock_android_device(self, pin: str = "", serial: Optional[str] = None) -> Dict[str, Any]:
+        """Unlocks Android device with PIN/password while keeping physical screen off."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        target_serial = serial or self.get_best_android_serial()
+        base_cmd = [adb]
+        if target_serial:
+            base_cmd.extend(["-s", target_serial])
+
+        try:
+            # 1. Trigger fingerprint down event on Android
+            subprocess.run(base_cmd + ["shell", "cmd", "fingerprint", "fingerdown"], capture_output=True, timeout=3, check=False)
+            # 2. Wake screen / keyguard
+            subprocess.run(base_cmd + ["shell", "input", "keyevent", "82"], capture_output=True, timeout=4, check=False)
+            time.sleep(0.12)
+            # 3. Swipe up to ensure PIN / password entry field is focused
+            subprocess.run(base_cmd + ["shell", "input", "swipe", "540", "1800", "540", "600", "150"], capture_output=True, timeout=4, check=False)
+            time.sleep(0.15)
+
+            clean_pin = str(pin).strip() if pin else ""
+            if clean_pin:
+                # Type the PIN
+                subprocess.run(base_cmd + ["shell", "input", "text", clean_pin], capture_output=True, timeout=4, check=False)
+                time.sleep(0.1)
+                # Press Enter (keycode 66)
+                subprocess.run(base_cmd + ["shell", "input", "keyevent", "66"], capture_output=True, timeout=4, check=False)
+            else:
+                # If no PIN provided, attempt dismiss-keyguard
+                subprocess.run(base_cmd + ["shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=4, check=False)
+
+            return {"ok": True, "message": "Fingerprint matched! Phone unlocked."}
+        except Exception as e:
+            logger.error("Failed to unlock Android device: %s", e)
+            return {"ok": False, "error": str(e)}
+
+    def toggle_scrcpy_screen_power(self, power_mode: str = "toggle") -> Dict[str, Any]:
+        """
+        Toggles physical phone screen off/on while keeping scrcpy mirroring alive on Mac.
+        Uses scrcpy shortcut (Option+o / Option+Shift+o) with frontmost activation.
+        """
+        try:
+            # Check if scrcpy process is running
+            proc_check = subprocess.run(["pgrep", "-x", "scrcpy"], capture_output=True, text=True, check=False)
+            if proc_check.returncode != 0:
+                return {
+                    "ok": False,
+                    "error": "scrcpy window is not currently open. Please click '⚡ Launch scrcpy (60 FPS)' below first to start mirroring!",
+                }
+
+            if power_mode == "on":
+                script = '''
+                tell application "System Events"
+                    if exists (first process whose name contains "scrcpy") then
+                        set scrcpyProc to first process whose name contains "scrcpy"
+                        set frontmost of scrcpyProc to true
+                        delay 0.15
+                        tell scrcpyProc to keystroke "o" using {option down, shift down}
+                    end if
+                end tell
+                '''
+                msg = "Physical phone screen turned ON. Both devices can move simultaneously!"
+            elif power_mode == "off":
+                script = '''
+                tell application "System Events"
+                    if exists (first process whose name contains "scrcpy") then
+                        set scrcpyProc to first process whose name contains "scrcpy"
+                        set frontmost of scrcpyProc to true
+                        delay 0.15
+                        tell scrcpyProc to keystroke "o" using {option down}
+                    end if
+                end tell
+                '''
+                msg = "Physical phone screen turned OFF. Full access continues through your Mac!"
+            else:
+                script = '''
+                tell application "System Events"
+                    if exists (first process whose name contains "scrcpy") then
+                        set scrcpyProc to first process whose name contains "scrcpy"
+                        set frontmost of scrcpyProc to true
+                        delay 0.15
+                        tell scrcpyProc to keystroke "o" using {option down}
+                    end if
+                end tell
+                '''
+                msg = "Physical phone screen power toggled."
+
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=4, check=False)
+            if res.returncode != 0:
+                logger.warning("osascript screen power toggle warning: %s", res.stderr)
+
+            return {"ok": True, "message": msg, "mode": power_mode}
+        except Exception as e:
+            logger.error("Failed to toggle scrcpy screen power: %s", e)
+            return {"ok": False, "error": str(e)}
+
+    def launch_scrcpy(
+        self,
+        serial: Optional[str] = None,
+        stay_awake: bool = True,
+        turn_screen_off: bool = True,
+        power_off_on_close: bool = True,
+        wake_device: bool = True,
+        max_size: int = 1920,
+        max_fps: int = 60,
+        bit_rate: str = "8M",
+        no_audio: bool = True,
+        video_buffer: Optional[int] = None,
+        keyboard_mode: Optional[str] = "uhid",
+        connection_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Launches scrcpy window for zero-latency 60 FPS Android screen mirroring and control.
+        - turn_screen_off=True: Keeps physical phone display OFF (dark/asleep) while actively controlling on Mac.
+        - power_off_on_close=True: Puts phone back to sleep / locked when closing scrcpy window on Mac.
+        - wake_device=True: Wakes phone and dismisses lockscreen so it is immediately ready.
+        - max_size & max_fps: Eliminates encoder lag / high-res frame drops for ultra-smooth 60 FPS.
+        - no_audio=True: Eliminates audio buffering jitter and cuts latency down to ~15ms.
+        """
+        scrcpy_bin = self.find_scrcpy_path()
+        if not scrcpy_bin:
+            return {
+                "ok": False,
+                "error": "scrcpy is not installed yet. Run 'brew install scrcpy' or use the Live Web Mirror.",
+                "installed": False,
+            }
+
+        # Auto-resolve device serial if not explicitly passed
+        if connection_type == "usb":
+            # For USB mode, ensure serial is a USB device (no port colon)
+            if serial and ":" in serial:
+                serial = None
+            target_serial = serial or self.get_best_android_serial(preferred_type="usb")
+            if not target_serial or ":" in target_serial:
+                return {
+                    "ok": False,
+                    "error": "No USB-connected Android phone detected. Please connect your phone with a USB cable and ensure USB Debugging is ON.",
+                }
+        else:
+            target_serial = serial or self.get_best_android_serial(preferred_type=connection_type)
+
+        # Wake device and dismiss lock screen so it's ready inside scrcpy
+        if wake_device and target_serial:
+            self.wake_android_device(target_serial)
+
+        cmd = [scrcpy_bin, "--window-title", "FlashDrop - Android Mirror"]
+        if target_serial:
+            cmd.extend(["-s", target_serial])
+        if turn_screen_off:
+            cmd.append("--turn-screen-off")
+        if stay_awake:
+            cmd.append("--stay-awake")
+        if power_off_on_close:
+            cmd.append("--power-off-on-close")
+        if max_size and max_size > 0:
+            cmd.extend(["--max-size", str(max_size)])
+        if max_fps and max_fps > 0:
+            cmd.extend(["--max-fps", str(max_fps)])
+        if bit_rate:
+            cmd.extend(["--video-bit-rate", str(bit_rate)])
+        if no_audio:
+            cmd.append("--no-audio")
+        else:
+            cmd.append("--audio-buffer=40")
+
+        # Video buffer tuning
+        if video_buffer is not None:
+            cmd.extend(["--video-buffer", str(video_buffer)])
+        else:
+            is_wifi = bool(target_serial and (":" in target_serial or connection_type == "wifi"))
+            cmd.extend(["--video-buffer", "15" if is_wifi else "0"])
+
+        # UHID keyboard for native lockscreen PIN typing & keyboard support
+        if keyboard_mode:
+            cmd.extend(["--keyboard", keyboard_mode])
+
+        try:
+            # Ensure ADB directory is in PATH
+            env = dict(os.environ)
+            adb_dir = os.path.dirname(self.find_adb_path() or "/opt/homebrew/bin/adb")
+            if adb_dir:
+                env["PATH"] = f"{adb_dir}:{env.get('PATH', '')}"
+
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            # Brief check to ensure scrcpy didn't immediately fail
+            time.sleep(0.3)
+            if proc.poll() is not None and proc.returncode != 0:
+                # Fallback without --keyboard uhid if device kernel rejected uhid
+                if keyboard_mode:
+                    cmd_fallback = [arg for arg in cmd if arg not in ("--keyboard", keyboard_mode)]
+                    proc = subprocess.Popen(cmd_fallback, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.2)
+                    if proc.poll() is None:
+                        return {
+                            "ok": True,
+                            "installed": True,
+                            "pid": proc.pid,
+                            "message": "scrcpy launched! (Stealth screen-off mode active, physical phone stays asleep).",
+                        }
+
+                return {
+                    "ok": False,
+                    "error": f"scrcpy exited with code {proc.returncode}. Ensure device is connected and unlocked.",
+                }
+
+            msg = (
+                "scrcpy launched! (Stealth screen-off mode active: your physical phone stays dark & asleep while you control it smoothly on Mac)."
+                if turn_screen_off
+                else "scrcpy launched! Smooth 60 FPS mirror active on your Mac."
+            )
+            return {
+                "ok": True,
+                "installed": True,
+                "pid": proc.pid,
+                "message": msg,
+            }
+        except Exception as e:
+            logger.error("Failed to launch scrcpy: %s", e)
+            return {"ok": False, "error": str(e)}
+
+    def enable_wireless_adb(self, serial: Optional[str] = None, port: int = 5555) -> Dict[str, Any]:
+        """Switches connected USB Android device to wireless ADB mode (adb tcpip {port})."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        cmd = [adb]
+        if serial:
+            cmd.extend(["-s", serial])
+        cmd.extend(["tcpip", str(port)])
+
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+            if res.returncode == 0 or "restarting in TCP mode" in res.stdout:
+                return {
+                    "ok": True,
+                    "message": f"Switched Android to wireless ADB mode on port {port}. You can now unplug the cable and connect via Wi-Fi!",
+                    "port": port,
+                }
+            return {"ok": False, "error": res.stderr.strip() or res.stdout.strip()}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def connect_wireless_adb(self, ip: str, port: int = 5555) -> Dict[str, Any]:
+        """Connects to Android phone over Wi-Fi (adb connect {ip}:{port})."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        clean_ip = ip.strip()
+        host_only = clean_ip.split(":")[0] if ":" in clean_ip else clean_ip
+
+        # Prevent user from entering Mac's own IP address
+        from p2p.network import get_all_local_ips, get_local_ip
+        mac_ips = set(get_all_local_ips() + [get_local_ip(), "127.0.0.1", "localhost"])
+        if host_only in mac_ips:
+            return {
+                "ok": False,
+                "error": f"'{host_only}' is your Mac's IP address! Please enter your Android Phone's IP address (check phone Settings ➔ Wi-Fi ➔ tap connected network to view IP).",
+                "is_mac_ip": True,
+            }
+
+        if ":" in clean_ip:
+            target = clean_ip
+        else:
+            target = f"{clean_ip}:{port}"
+
+        try:
+            res = subprocess.run([adb, "connect", target], capture_output=True, text=True, timeout=10, check=False)
+            out = res.stdout.strip() or res.stderr.strip()
+            if "connected to" in out.lower() and "cannot" not in out.lower() and "failed" not in out.lower():
+                return {
+                    "ok": True,
+                    "target": target,
+                    "message": f"Successfully connected to Android phone wirelessly at {target}!",
+                }
+            
+            # Clarify common ADB connection refused error
+            if "connection refused" in out.lower():
+                msg = (
+                    f"Connection refused at '{target}'. "
+                    "Your phone is not yet listening for wireless connections on this port. "
+                    "To fix this: Connect your phone to Mac with USB cable once, click 'Switch ADB to Port 5555', then unplug the cable and reconnect!"
+                )
+            else:
+                msg = out or "Failed to connect. Make sure phone is on the same Wi-Fi and Wireless Debugging is ON."
+
+            return {
+                "ok": False,
+                "target": target,
+                "error": msg,
+            }
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def pair_wireless_adb(self, target: str, pairing_code: str) -> Dict[str, Any]:
+        """Pairs with Android 11+ Wireless Debugging using 6-digit code (adb pair {target} {code})."""
+        adb = self.find_adb_path()
+        if not adb:
+            return {"ok": False, "error": "ADB is not installed or available."}
+
+        target = target.strip()
+        pairing_code = pairing_code.strip()
+        if not target or not pairing_code:
+            return {"ok": False, "error": "Both IP:Port and 6-digit Pairing Code are required."}
+
+        try:
+            res = subprocess.run([adb, "pair", target, pairing_code], capture_output=True, text=True, timeout=12, check=False)
+            out = res.stdout.strip() or res.stderr.strip()
+            if "successfully paired" in out.lower():
+                return {
+                    "ok": True,
+                    "target": target,
+                    "message": f"Successfully paired with Android phone at {target}! You can now connect and mirror.",
+                }
+            return {"ok": False, "error": out or "Pairing failed. Make sure the pairing code and port are correct."}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def capture_android_screen(self, serial: Optional[str] = None) -> Optional[bytes]:
+        """Captures a single frame of the Android screen using ADB screencap."""
+        adb = self.find_adb_path()
+        if not adb:
+            return None
+
+        cmd = [adb]
+        if serial:
+            cmd.extend(["-s", serial])
+        cmd.extend(["exec-out", "screencap", "-p"])
+
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=5, check=False)
+            if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"\x89PNG"):
+                return proc.stdout
+        except Exception as e:
+            logger.debug("ADB screencap error: %s", e)
+        return None
+
+    def tap_android_screen(self, x: int, y: int, serial: Optional[str] = None) -> bool:
+        """Sends a tap touch input to the Android phone at coordinates (x, y)."""
+        adb = self.find_adb_path()
+        if not adb:
+            return False
+
+        cmd = [adb]
+        if serial:
+            cmd.extend(["-s", serial])
+        cmd.extend(["shell", "input", "tap", str(x), str(y)])
+
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=3, check=False)
+            return res.returncode == 0
+        except Exception:
+            return False

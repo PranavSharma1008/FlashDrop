@@ -72,7 +72,7 @@ RAG_DIR = DATA_DIR / "rag_db"
 free_stale_flashdrop_process(5001)
 free_stale_flashdrop_process(9009)
 
-APP_PORT = int(os.environ.get("APP_PORT", find_free_port(5000)))
+APP_PORT = int(os.environ.get("PORT") or os.environ.get("APP_PORT") or find_free_port(5000))
 TCP_PORT = int(os.environ.get("TCP_PORT", find_free_port(9009)))
 
 for path in (DATA_DIR, OUTBOX_DIR, INBOX_DIR, TMP_DIR, RAG_DIR):

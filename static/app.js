@@ -3809,20 +3809,23 @@ async function requestPhoneInternet() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ serial, platform }),
-    }, 12000);
+    }, 25000);
 
     if (res && res.ok) {
       if (res.is_tethered) {
         state.isTethered = true;
         state.isRequestingTether = false;
         playSuccessChime();
-        Toast.success("🎉 High-speed mobile internet connected over USB! You can now browse YouTube & apps.");
+        const successMsg = res.mode === "tetherkit"
+          ? "🎉 High-speed Wired Internet active via TetherKit!"
+          : "🎉 High-speed mobile internet connected over USB! You can now browse apps.";
+        Toast.success(successMsg);
         await refreshTetheringAndDevices();
         runTetherSpeedTest().catch(() => {});
         return;
       }
       if (platform === "android") {
-        Toast.info("📲 Bridge started! Finalizing wired connection...");
+        Toast.info(res.message || "📲 Bridge started! If using TetherKit, turn ON 'USB Tethering' on phone.");
       } else {
         Toast.info("🍏 iPhone detected! Turn ON 'Allow Others to Join' in iPhone Settings > Personal Hotspot.");
       }
@@ -3833,7 +3836,7 @@ async function requestPhoneInternet() {
       return;
     }
   } catch (err) {
-    Toast.error("Failed to communicate with phone.");
+    Toast.error(err.message || "Failed to communicate with phone.");
     state.isRequestingTether = false;
     await refreshTetheringAndDevices();
     return;
@@ -3841,17 +3844,17 @@ async function requestPhoneInternet() {
     if (btn) setButtonLoading(btn, false);
   }
 
-  // Poll for connection every 1000ms for up to 30s if not immediately connected
+  // Poll for connection every 1500ms for up to 30s if not immediately connected
   if (tetherPollInterval) clearInterval(tetherPollInterval);
   let pollAttempts = 0;
   tetherPollInterval = setInterval(async () => {
     pollAttempts++;
-    if (pollAttempts > 30) {
+    if (pollAttempts > 20) {
       clearInterval(tetherPollInterval);
       tetherPollInterval = null;
       state.isRequestingTether = false;
-      refreshTetheringAndDevices();
-      Toast.info("Connection setup finished. Tap 'Connect Mobile Internet' if retry needed.");
+      await refreshTetheringAndDevices();
+      Toast.info("ℹ️ Check that 'USB Tethering' is turned ON on your phone screen.");
       return;
     }
 
@@ -3862,12 +3865,15 @@ async function requestPhoneInternet() {
         tetherPollInterval = null;
         state.isRequestingTether = false;
         playSuccessChime();
-        Toast.success("🎉 Mobile internet connected to Mac over high-speed USB!");
+        const modeMsg = statusRes.active_interface?.mode === "tetherkit"
+          ? "🎉 High-speed Wired Internet active via TetherKit!"
+          : "🎉 Mobile internet connected to Mac over high-speed USB!";
+        Toast.success(modeMsg);
         await refreshTetheringAndDevices();
         runTetherSpeedTest().catch(() => {});
       }
     } catch (e) {}
-  }, 1000);
+  }, 1500);
 }
 
 async function openPhoneSettings() {
@@ -3882,7 +3888,7 @@ async function openPhoneSettings() {
     });
     if (res && res.ok) {
       if (platform === "android") {
-        Toast.info("📱 Woke screen & opened Tethering Settings on Android.");
+        Toast.info("📱 Opened Tethering Settings on phone! Turn ON 'USB Tethering' (TetherKit ready on Mac).");
       } else {
         Toast.info("🍏 Opened macOS Network Settings. On iPhone, open Settings > Personal Hotspot.");
       }
@@ -4912,6 +4918,22 @@ window.addEventListener("DOMContentLoaded", () => {
     openTetherSettingsDirectBtn.addEventListener("click", openPhoneSettings);
   }
 
+  const launchTetherkitBtn = byId("launchTetherkitBtn");
+  if (launchTetherkitBtn) {
+    launchTetherkitBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetchJSON("/api/usb/tether/tetherkit/launch", { method: "POST" });
+        if (res && res.ok) {
+          Toast.info("🔌 TetherKit app opened on Mac.");
+        } else {
+          Toast.error(res?.error || "Could not launch TetherKit.");
+        }
+      } catch (e) {
+        Toast.error("Failed to launch TetherKit.");
+      }
+    });
+  }
+
   // Master USB Ethernet Feature Enable/Disable Toggle
   const tetherFeatureMasterToggle = byId("tetherFeatureMasterToggle");
   if (tetherFeatureMasterToggle) {
@@ -5205,7 +5227,6 @@ window.addEventListener("DOMContentLoaded", () => {
               <strong>📱 ${modelName} (${dev.serial})</strong>
               <small>Direct USB Cable • Zero-Lag Ready</small>
             </label>
-            <span class="device-status-badge badge-connected">🟢 Connected</span>
           `;
 
           // Radio-like behavior for device checkboxes
@@ -5327,6 +5348,294 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   if (phoneScreenOnBtn) {
     phoneScreenOnBtn.addEventListener("click", () => setScreenPower("on", phoneScreenOnBtn));
+  }
+
+  // ==========================================
+  // Android Pattern & PIN Unlock Modal Logic
+  // ==========================================
+  const openPatternUnlockModalBtn = byId("openPatternUnlockModalBtn");
+  const patternUnlockModal = byId("patternUnlockModal");
+  const closePatternUnlockModal = byId("closePatternUnlockModal");
+  const patternModeTabBtn = byId("patternModeTabBtn");
+  const pinModeTabBtn = byId("pinModeTabBtn");
+  const patternPadView = byId("patternPadView");
+  const pinPadView = byId("pinPadView");
+  const patternCanvas = byId("patternCanvas");
+  const patternFeedback = byId("patternFeedback");
+  const devicePinInput = byId("devicePinInput");
+  const rememberPatternCheck = byId("rememberPatternCheck");
+  const clearPatternBtn = byId("clearPatternBtn");
+  const submitPatternUnlockBtn = byId("submitPatternUnlockBtn");
+
+  let unlockMode = "pattern"; // 'pattern' or 'pin'
+  let selectedDots = []; // Array of dot indices 1..9
+  let isDraggingPattern = false;
+  let currentPointerPos = null;
+
+  // Grid setup for 240x240 canvas: 3 rows, 3 cols
+  const dotCoords = {
+    1: { x: 40, y: 40 },
+    2: { x: 120, y: 40 },
+    3: { x: 200, y: 40 },
+    4: { x: 40, y: 120 },
+    5: { x: 120, y: 120 },
+    6: { x: 200, y: 120 },
+    7: { x: 40, y: 200 },
+    8: { x: 120, y: 200 },
+    9: { x: 200, y: 200 },
+  };
+
+  function drawPatternPad() {
+    if (!patternCanvas) return;
+    const ctx = patternCanvas.getContext("2d");
+    ctx.clearRect(0, 0, 240, 240);
+
+    // Draw lines between selected dots
+    if (selectedDots.length > 0) {
+      ctx.beginPath();
+      ctx.strokeStyle = "#10b981";
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const startPt = dotCoords[selectedDots[0]];
+      ctx.moveTo(startPt.x, startPt.y);
+      for (let i = 1; i < selectedDots.length; i++) {
+        const pt = dotCoords[selectedDots[i]];
+        ctx.lineTo(pt.x, pt.y);
+      }
+      if (isDraggingPattern && currentPointerPos) {
+        ctx.lineTo(currentPointerPos.x, currentPointerPos.y);
+      }
+      ctx.stroke();
+    }
+
+    // Draw all 9 dots
+    for (let i = 1; i <= 9; i++) {
+      const pt = dotCoords[i];
+      const isSelected = selectedDots.includes(i);
+
+      // Outer glow / circle
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isSelected ? 22 : 16, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? "rgba(16, 185, 129, 0.2)" : "rgba(255, 255, 255, 0.05)";
+      ctx.fill();
+      ctx.strokeStyle = isSelected ? "#10b981" : "rgba(255, 255, 255, 0.2)";
+      ctx.lineWidth = isSelected ? 2.5 : 1.5;
+      ctx.stroke();
+
+      // Inner dot
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isSelected ? 8 : 5, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? "#34d399" : "rgba(255, 255, 255, 0.6)";
+      ctx.fill();
+
+      // Dot number label
+      ctx.font = "10px sans-serif";
+      ctx.fillStyle = isSelected ? "#a7f3d0" : "rgba(255, 255, 255, 0.3)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(i, pt.x, pt.y);
+    }
+  }
+
+  function getDotAtPos(x, y) {
+    const threshold = 30;
+    for (let i = 1; i <= 9; i++) {
+      const pt = dotCoords[i];
+      const dist = Math.hypot(x - pt.x, y - pt.y);
+      if (dist <= threshold) return i;
+    }
+    return null;
+  }
+
+  function getCanvasPos(evt) {
+    const rect = patternCanvas.getBoundingClientRect();
+    const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+    const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+    return {
+      x: (clientX - rect.left) * (patternCanvas.width / rect.width),
+      y: (clientY - rect.top) * (patternCanvas.height / rect.height),
+    };
+  }
+
+  if (patternCanvas) {
+    const handleStart = (e) => {
+      e.preventDefault();
+      const pos = getCanvasPos(e);
+      const dot = getDotAtPos(pos.x, pos.y);
+      if (dot) {
+        isDraggingPattern = true;
+        selectedDots = [dot];
+        currentPointerPos = pos;
+        drawPatternPad();
+        if (patternFeedback) {
+          patternFeedback.textContent = `Pattern: Dot ${dot}`;
+          patternFeedback.style.color = "var(--text-muted)";
+        }
+      }
+    };
+
+    const handleMove = (e) => {
+      if (!isDraggingPattern) return;
+      e.preventDefault();
+      const pos = getCanvasPos(e);
+      currentPointerPos = pos;
+      const dot = getDotAtPos(pos.x, pos.y);
+      if (dot && !selectedDots.includes(dot)) {
+        selectedDots.push(dot);
+        if (patternFeedback) patternFeedback.textContent = `Pattern: ${selectedDots.join(" ➔ ")}`;
+      }
+      drawPatternPad();
+    };
+
+    const handleEnd = (e) => {
+      if (!isDraggingPattern) return;
+      isDraggingPattern = false;
+      currentPointerPos = null;
+      drawPatternPad();
+      if (patternFeedback) {
+        if (selectedDots.length < 4) {
+          patternFeedback.textContent = `⚠️ Android requires at least 4 dots (selected ${selectedDots.length})`;
+          patternFeedback.style.color = "#f87171";
+        } else {
+          patternFeedback.textContent = `✅ Pattern ready (${selectedDots.length} dots: ${selectedDots.join(" ➔ ")})`;
+          patternFeedback.style.color = "#34d399";
+        }
+      }
+    };
+
+    patternCanvas.addEventListener("mousedown", handleStart);
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mouseup", handleEnd);
+
+    patternCanvas.addEventListener("touchstart", handleStart, { passive: false });
+    window.addEventListener("touchmove", handleMove, { passive: false });
+    window.addEventListener("touchend", handleEnd);
+  }
+
+  if (clearPatternBtn) {
+    clearPatternBtn.addEventListener("click", () => {
+      selectedDots = [];
+      isDraggingPattern = false;
+      currentPointerPos = null;
+      drawPatternPad();
+      if (devicePinInput) devicePinInput.value = "";
+      if (patternFeedback) {
+        patternFeedback.textContent = "Connect at least 4 dots to unlock";
+        patternFeedback.style.color = "var(--text-muted)";
+      }
+    });
+  }
+
+  // Toggle Pattern vs PIN tab
+  if (patternModeTabBtn && pinModeTabBtn) {
+    patternModeTabBtn.addEventListener("click", () => {
+      unlockMode = "pattern";
+      patternModeTabBtn.classList.add("active", "btn-primary");
+      patternModeTabBtn.classList.remove("btn-secondary");
+      pinModeTabBtn.classList.remove("active", "btn-primary");
+      pinModeTabBtn.classList.add("btn-secondary");
+      patternPadView?.classList.remove("hidden");
+      pinPadView?.classList.add("hidden");
+      drawPatternPad();
+    });
+
+    pinModeTabBtn.addEventListener("click", () => {
+      unlockMode = "pin";
+      pinModeTabBtn.classList.add("active", "btn-primary");
+      pinModeTabBtn.classList.remove("btn-secondary");
+      patternModeTabBtn.classList.remove("active", "btn-primary");
+      patternModeTabBtn.classList.add("btn-secondary");
+      patternPadView?.classList.add("hidden");
+      pinPadView?.classList.remove("hidden");
+      devicePinInput?.focus();
+    });
+  }
+
+  // Open modal
+  if (openPatternUnlockModalBtn) {
+    openPatternUnlockModalBtn.addEventListener("click", () => {
+      patternUnlockModal?.classList.remove("hidden");
+      const savedPattern = localStorage.getItem("flashdrop_saved_pattern");
+      if (savedPattern) {
+        try {
+          const parsed = JSON.parse(savedPattern);
+          if (Array.isArray(parsed) && parsed.length >= 4) {
+            selectedDots = parsed;
+            if (rememberPatternCheck) rememberPatternCheck.checked = true;
+            if (patternFeedback) {
+              patternFeedback.textContent = `⚡ Loaded saved pattern (${selectedDots.join(" ➔ ")})`;
+              patternFeedback.style.color = "#60a5fa";
+            }
+          }
+        } catch (_) {}
+      }
+      setTimeout(drawPatternPad, 50);
+    });
+  }
+
+  // Close modal
+  if (closePatternUnlockModal) {
+    closePatternUnlockModal.addEventListener("click", () => {
+      patternUnlockModal?.classList.add("hidden");
+    });
+  }
+
+  // Submit Unlock
+  if (submitPatternUnlockBtn) {
+    submitPatternUnlockBtn.addEventListener("click", async () => {
+      const isWired = mirrorAndroidTabWired?.classList.contains("active");
+      const serial = isWired
+        ? (getSelectedWiredSerial() || undefined)
+        : (androidWirelessIpInput?.value?.trim() || undefined);
+
+      let payload = { serial };
+      if (unlockMode === "pattern") {
+        if (selectedDots.length < 4) {
+          Toast.error("Please connect at least 4 dots for an Android pattern.");
+          return;
+        }
+        payload.pattern = selectedDots;
+        if (rememberPatternCheck?.checked) {
+          localStorage.setItem("flashdrop_saved_pattern", JSON.stringify(selectedDots));
+        } else {
+          localStorage.removeItem("flashdrop_saved_pattern");
+        }
+      } else {
+        const pin = devicePinInput?.value?.trim();
+        if (!pin) {
+          Toast.error("Please enter your PIN or passcode.");
+          return;
+        }
+        payload.pin = pin;
+      }
+
+      setButtonLoading(submitPatternUnlockBtn, true);
+      try {
+        const res = await fetch("/api/screen-mirror/android/unlock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          Toast.success("🔓 " + (data.message || "Phone unlocked successfully! Black screen removed."));
+          patternUnlockModal?.classList.add("hidden");
+        } else {
+          Toast.error(data.error || "Failed to unlock device.");
+        }
+      } catch (err) {
+        Toast.error(`Unlock request failed: ${err.message}`);
+      } finally {
+        setButtonLoading(submitPatternUnlockBtn, false);
+      }
+    });
+  }
+
+  if (devicePinInput) {
+    devicePinInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") submitPatternUnlockBtn?.click();
+    });
   }
 
   // Android: Launch scrcpy (Wired)

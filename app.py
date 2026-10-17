@@ -951,6 +951,13 @@ def usb_tetherkit_info():
     return jsonify(res)
 
 
+@app.post("/api/usb/tether/tetherkit/launch")
+def usb_tetherkit_launch():
+    """Launches TetherKit.app on macOS and brings it to foreground."""
+    res = usb_manager.launch_tetherkit_app()
+    return jsonify(res)
+
+
 @app.post("/api/usb/ios/send")
 def usb_ios_send():
     """Transfers or triggers direct sharing to iPhone."""
@@ -1148,11 +1155,12 @@ def screen_mirror_android_lock():
 
 @app.post("/api/screen-mirror/android/unlock")
 def screen_mirror_android_unlock():
-    """Unlocks Android phone with PIN/password while keeping physical screen off."""
+    """Unlocks Android phone with Pattern gesture, PIN/password, or dismisses keyguard."""
     data = request.get_json(silent=True) or {}
     serial = data.get("serial") or None
     pin = str(data.get("pin", "")).strip()
-    res = usb_manager.unlock_android_device(pin=pin, serial=serial)
+    pattern = data.get("pattern")
+    res = usb_manager.unlock_android_device(pin=pin, pattern=pattern, serial=serial)
     return jsonify(res), (200 if res.get("ok") else 400)
 
 

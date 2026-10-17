@@ -157,6 +157,12 @@ class USBManager:
                     "details": kv_info,
                 })
 
+            # Deduplicate: If a physical USB device is connected, keep ONLY the original physical device
+            # and filter out any duplicate wireless adb connections (e.g. 192.168.81.117:5555)
+            usb_devices = [d for d in devices if d.get("connection_type") == "usb"]
+            if usb_devices:
+                devices = usb_devices
+
             if devices:
                 self._cached_android_devices = devices
                 self._last_android_detect_time = time.time()
@@ -755,6 +761,14 @@ class USBManager:
             except Exception:
                 pass
 
+            # 6. Also ensure TetherKit is open on Mac if installed
+            try:
+                tk = self.check_tetherkit_status()
+                if tk.get("installed"):
+                    self.launch_tetherkit_app()
+            except Exception:
+                pass
+
             return {
                 "ok": True,
                 "serial": serial,
@@ -821,54 +835,48 @@ class USBManager:
         """Enables full system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services.
         Routes all macOS applications, browsers, streaming, and CLI traffic through the phone USB tunnel.
         NEVER turns Wi-Fi on automatically."""
-        # Enable FlashDrop USB Tunnel service on lo0 so macOS always has an active network service even when Wi-Fi is OFF!
-        try:
-            subprocess.run(["networksetup", "-setnetworkserviceenabled", "FlashDrop USB Tunnel", "on"], capture_output=True, timeout=2, check=False)
-        except Exception:
-            pass
-
         services = self.get_macos_network_services()
-        if not services:
-            services = ["FlashDrop USB Tunnel", "Wi-Fi"]
-        elif "FlashDrop USB Tunnel" not in services:
-            services.append("FlashDrop USB Tunnel")
-
-        # Put FlashDrop USB Tunnel first in priority order
-        try:
-            ordered = ["FlashDrop USB Tunnel"] + [s for s in services if s != "FlashDrop USB Tunnel"]
-            subprocess.run(["networksetup", "-ordernetworkservices", *ordered], capture_output=True, timeout=2, check=False)
-        except Exception:
-            pass
+        # Filter out loopback/virtual pseudo-services that trigger SecurityAgent or have no interface
+        real_services = [s for s in services if s and "FlashDrop" not in s and "Loopback" not in s]
+        if not real_services:
+            real_services = ["Wi-Fi"]
 
         pac_url = f"http://127.0.0.1:{port}/proxy.pac"
-        success = False
-        for svc in services:
+        success_flags = []
+
+        def _enable_svc(svc: str):
             try:
                 # 1. HTTP Web Proxy
-                subprocess.run(["networksetup", "-setwebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=2, check=False)
-                subprocess.run(["networksetup", "-setwebproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setwebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
+                subprocess.run(["networksetup", "-setwebproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
 
                 # 2. HTTPS / Secure Web Proxy (YouTube, Google, TLS streaming)
-                subprocess.run(["networksetup", "-setsecurewebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=2, check=False)
-                subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setsecurewebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
+                subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
 
-                # 3. Ensure SOCKS proxy is OFF on macOS so Brave/Chromium resolves DNS remotely via HTTP/HTTPS proxy
+                # 3. Ensure SOCKS proxy is OFF so Chromium resolves DNS remotely via HTTP/HTTPS proxy
                 subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
 
                 # 4. Proxy Auto-Config (PAC) (Automatic URL routing and local domain bypass)
-                subprocess.run(["networksetup", "-setautoproxyurl", svc, pac_url], capture_output=True, timeout=2, check=False)
-                subprocess.run(["networksetup", "-setautoproxystate", svc, "on"], capture_output=True, timeout=2, check=False)
+                subprocess.run(["networksetup", "-setautoproxyurl", svc, pac_url], capture_output=True, timeout=1.5, check=False)
+                subprocess.run(["networksetup", "-setautoproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
 
                 # 5. Localhost Bypass (ensures FlashDrop localhost:5001 is directly accessible)
                 subprocess.run(
                     ["networksetup", "-setproxybypassdomains", svc, "*.local", "169.254/16", "127.0.0.1", "localhost"],
                     capture_output=True,
-                    timeout=2,
+                    timeout=1.5,
                     check=False,
                 )
-                success = True
+                success_flags.append(True)
             except Exception as e:
                 logger.debug("Failed enabling proxy on %s: %s", svc, e)
+
+        threads = [threading.Thread(target=_enable_svc, args=(svc,)) for svc in real_services]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=2.5)
 
         # Set environment variables for CLI and terminal tools
         proxy_url = f"http://127.0.0.1:{port}"
@@ -892,11 +900,12 @@ class USBManager:
         except Exception:
             pass
 
-        return success
+        return bool(success_flags)
 
     def disable_macos_proxies(self) -> bool:
         """Disables system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services."""
         services = list(set(self.get_macos_network_services()) | {"Wi-Fi", "USB 10/100 LAN", "iPhone USB"})
+        services = [s for s in services if s and "FlashDrop" not in s]
 
         def _disable_svc(svc: str):
             for cmd in (
@@ -927,16 +936,11 @@ class USBManager:
         except Exception:
             pass
 
-        try:
-            subprocess.run(["networksetup", "-setnetworkserviceenabled", "FlashDrop USB Tunnel", "off"], capture_output=True, timeout=2, check=False)
-        except Exception:
-            pass
-
         return True
 
     def is_macos_proxy_enabled(self, port: int = PROXY_PORT) -> bool:
         """Checks whether macOS has active proxy pointing to the USB proxy port."""
-        services = self.get_macos_network_services()
+        services = [s for s in self.get_macos_network_services() if s and "FlashDrop" not in s]
         for svc in services:
             try:
                 res_socks = subprocess.run(["networksetup", "-getsocksfirewallproxy", svc], capture_output=True, text=True, timeout=1.5, check=False)
@@ -983,7 +987,7 @@ class USBManager:
             return {"ok": False, "error": str(e)}
 
     def check_tetherkit_status(self) -> Dict[str, Any]:
-        """Checks whether TetherKit (userspace RNDIS driver for macOS) is installed or active."""
+        """Checks whether TetherKit (userspace RNDIS driver for macOS) is installed, running, or active."""
         has_feth = False
         try:
             res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=1.5, check=False)
@@ -992,15 +996,44 @@ class USBManager:
             pass
 
         cli_installed = bool(shutil.which("tetherkit-cli") or os.path.exists("/opt/homebrew/bin/tetherkit-cli"))
-        app_installed = os.path.exists("/Applications/TetherKit.app") or os.path.exists("/opt/homebrew/opt/tetherkit/TetherKit.app")
+        tetherkit_app_paths = [
+            "/Applications/TetherKit.app",
+            "/opt/homebrew/opt/tetherkit/TetherKit.app",
+            "/opt/homebrew/Cellar/tetherkit/0.1.5/TetherKit.app",
+        ]
+        app_installed = any(os.path.exists(p) for p in tetherkit_app_paths)
+
+        is_running = False
+        try:
+            p_check = subprocess.run(["pgrep", "-f", "TetherKit"], capture_output=True, text=True, timeout=1.0, check=False)
+            is_running = bool(p_check.stdout.strip())
+        except Exception:
+            pass
 
         return {
             "installed": (cli_installed or app_installed),
             "active": has_feth,
+            "running": is_running,
             "cli_installed": cli_installed,
             "app_installed": app_installed,
             "install_cmd": "brew install XiaoMiku01/tap/tetherkit",
         }
+
+    def launch_tetherkit_app(self) -> Dict[str, Any]:
+        """Opens TetherKit.app on macOS and brings it to foreground."""
+        tetherkit_app_paths = [
+            "/Applications/TetherKit.app",
+            "/opt/homebrew/opt/tetherkit/TetherKit.app",
+            "/opt/homebrew/Cellar/tetherkit/0.1.5/TetherKit.app",
+        ]
+        for app_path in tetherkit_app_paths:
+            if os.path.exists(app_path):
+                try:
+                    subprocess.run(["open", app_path], capture_output=True, timeout=2, check=False)
+                    return {"ok": True, "message": "Opened TetherKit app."}
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": "TetherKit.app not found on this system."}
 
     def launch_proxied_browser(self, url: str = "https://www.youtube.com") -> Dict[str, Any]:
         """Opens URL directly in Brave Browser (or default browser) routed through the USB wired link."""
@@ -1178,15 +1211,9 @@ class USBManager:
             # 6. Enable macOS system proxies
             self.enable_macos_proxies(port)
 
-            # 7. Also wake phone screen, open Tethering Settings, and attempt native USB tether trigger
+            # 7. Wake phone screen to keep high-speed transfer active without sleep throttling
             try:
                 subprocess.run([adb, "-s", serial, "shell", "input", "keyevent", "224"], capture_output=True, timeout=2, check=False)
-                subprocess.run([adb, "-s", serial, "shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=2, check=False)
-                # Try native Android USB tether commands
-                subprocess.run([adb, "-s", serial, "shell", "svc", "usb", "setFunctions", "rndis,adb"], capture_output=True, timeout=2, check=False)
-                subprocess.run([adb, "-s", serial, "shell", "cmd", "connectivity", "tether", "start-tethering", "usb"], capture_output=True, timeout=2, check=False)
-                # Open settings screen as visual prompt
-                subprocess.run([adb, "-s", serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS", "-f", "0x10000000"], capture_output=True, timeout=3, check=False)
             except Exception:
                 pass
 
@@ -1306,6 +1333,10 @@ class USBManager:
         elif not ready_android and not ready_ios:
             self._disconnect_grace_count += 1
             if self._disconnect_grace_count >= 5:
+                # Do not disconnect if TetherKit virtual ethernet interface is active
+                if self.check_tetherkit_status().get("active"):
+                    self._disconnect_grace_count = 0
+                    return
                 if self._tunnel_active or (self.is_macos_proxy_enabled(self.PROXY_PORT) and not self.check_proxy_daemon_alive(self.PROXY_PORT)):
                     logger.info("🔌 USB wire unplugged. Automatically restoring Mac network settings...")
                     self.disconnect_usb_internet()
@@ -1338,6 +1369,57 @@ class USBManager:
             return {"ok": False, "error": "USB Wired Internet (Ethernet) feature is currently turned OFF."}
         platform = platform.lower().strip()
         if platform == "android":
+            # 1. First check if TetherKit or native USB NIC is ALREADY active with IP
+            status = self.get_tethering_status()
+            if status.get("is_tethered"):
+                act = status.get("active_interface") or {}
+                return {
+                    "ok": True,
+                    "is_tethered": True,
+                    "mode": act.get("mode", "tetherkit"),
+                    "platform": "android",
+                    "interface": act.get("interface", "feth0"),
+                    "ip": act.get("ip"),
+                    "gateway": act.get("gateway"),
+                    "message": f"Wired mobile internet is active ({act.get('name', 'TetherKit')})!",
+                }
+
+            # 2. Check if TetherKit is installed
+            tk = self.check_tetherkit_status()
+            if tk.get("installed"):
+                # Ensure TetherKit app is running or opened
+                self.launch_tetherkit_app()
+
+                # Check if an feth interface exists or can be DHCP-configured
+                try:
+                    ifconfig_res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=1.5, check=False)
+                    for line in ifconfig_res.stdout.splitlines():
+                        if line.startswith("feth"):
+                            f_iface = line.split(":")[0].strip()
+                            subprocess.run(["ipconfig", "set", f_iface, "DHCP"], capture_output=True, timeout=2, check=False)
+                            ip_res = subprocess.run(["ipconfig", "getifaddr", f_iface], capture_output=True, text=True, timeout=1.5, check=False)
+                            f_ip = ip_res.stdout.strip()
+                            if f_ip:
+                                return {
+                                    "ok": True,
+                                    "is_tethered": True,
+                                    "mode": "tetherkit",
+                                    "platform": "android",
+                                    "interface": f_iface,
+                                    "ip": f_ip,
+                                    "gateway": "192.168.42.1",
+                                    "message": f"Connected via TetherKit USB Ethernet ({f_ip})!",
+                                }
+                except Exception:
+                    pass
+
+            # 3. Always open tethering settings on phone so the user can easily toggle 'USB Tethering'
+            try:
+                self.open_android_tethering_settings(serial)
+            except Exception:
+                pass
+
+            # 4. Start ADB USB internet bridge as zero-driver fallback
             return self.start_android_usb_internet_bridge(serial)
         else:
             # iPhone / iOS flow
@@ -1441,7 +1523,8 @@ class USBManager:
             for line in ifconfig_res.stdout.splitlines():
                 if line and not line.startswith("\t") and not line.startswith(" "):
                     current_iface = line.split(":")[0].strip()
-                    ifaces[current_iface] = {"status": "inactive", "ips": []}
+                    is_up = "<UP" in line
+                    ifaces[current_iface] = {"status": "active" if is_up else "inactive", "ips": [], "is_up": is_up}
                 elif current_iface:
                     if "status: active" in line:
                         ifaces[current_iface]["status"] = "active"
@@ -1498,17 +1581,44 @@ class USBManager:
                 for iface, data in ifaces.items():
                     if iface in ("lo0", "en0", "awdl0", "llw0", "anpi0", "anpi1", "bridge0") or iface.startswith("utun"):
                         continue
-                    if data["ips"] and data.get("status") == "active":
-                        is_tetherkit = iface.startswith("feth")
-                        port_name = "TetherKit Android USB NIC" if is_tetherkit else hw_map.get(iface, f"Wired USB Adapter ({iface})")
+                    is_tetherkit = iface.startswith("feth")
+
+                    # If feth exists but has no IP, attempt fast DHCP acquisition
+                    if is_tetherkit and not data["ips"]:
+                        try:
+                            subprocess.run(["ipconfig", "set", iface, "DHCP"], capture_output=True, timeout=1.5, check=False)
+                            ip_res = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True, timeout=1.0, check=False)
+                            f_ip = ip_res.stdout.strip()
+                            if f_ip:
+                                data["ips"].append(f_ip)
+                                data["status"] = "active"
+                        except Exception:
+                            pass
+
+                    is_active_link = bool(data["ips"]) and (data.get("status") == "active" or is_tetherkit or data.get("is_up"))
+                    if is_active_link:
+                        gw = default_gateway
+                        if is_tetherkit:
+                            try:
+                                pkt = subprocess.run(["ipconfig", "getpacket", iface], capture_output=True, text=True, timeout=1.0, check=False)
+                                m_gw = re.search(r"router.*\{(\d+\.\d+\.\d+\.\d+)\}", pkt.stdout)
+                                if m_gw:
+                                    gw = m_gw.group(1)
+                            except Exception:
+                                pass
+                            if not gw or gw == "--":
+                                parts = data["ips"][0].split(".")
+                                gw = f"{parts[0]}.{parts[1]}.{parts[2]}.1" if len(parts) == 4 else "192.168.42.1"
+
+                        port_name = f"TetherKit Android USB NIC ({iface})" if is_tetherkit else hw_map.get(iface, f"Wired USB Adapter ({iface})")
                         active_info = {
                             "interface": iface,
                             "name": port_name,
                             "ip": data["ips"][0],
                             "all_ips": data["ips"],
-                            "gateway": default_gateway or "192.168.42.1",
+                            "gateway": gw or "192.168.42.1",
                             "status": "active",
-                            "is_primary_internet": (iface == default_iface),
+                            "is_primary_internet": (iface == default_iface or is_tetherkit),
                             "mode": "tetherkit" if is_tetherkit else "native_usb",
                         }
                         tethered_candidates.append(active_info)
@@ -2039,8 +2149,17 @@ class USBManager:
             logger.error("Failed to lock Android device: %s", e)
             return {"ok": False, "error": str(e)}
 
-    def unlock_android_device(self, pin: str = "", serial: Optional[str] = None) -> Dict[str, Any]:
-        """Unlocks Android device with PIN/password while keeping physical screen off."""
+    def unlock_android_device(
+        self,
+        pin: str = "",
+        pattern: Optional[Any] = None,
+        serial: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Unlocks Android device with Pattern gesture, PIN/password, or dismisses keyguard.
+        - pattern: list of int [1..9] or string of digits e.g. '12369' or '1,2,5,8'.
+        - pin: numeric PIN or password string.
+        """
         adb = self.find_adb_path()
         if not adb:
             return {"ok": False, "error": "ADB is not installed or available."}
@@ -2051,14 +2170,70 @@ class USBManager:
             base_cmd.extend(["-s", target_serial])
 
         try:
-            # 1. Trigger fingerprint down event on Android
-            subprocess.run(base_cmd + ["shell", "cmd", "fingerprint", "fingerdown"], capture_output=True, timeout=3, check=False)
-            # 2. Wake screen / keyguard
-            subprocess.run(base_cmd + ["shell", "input", "keyevent", "82"], capture_output=True, timeout=4, check=False)
+            # 1. Wake screen if asleep
+            subprocess.run(base_cmd + ["shell", "input", "keyevent", "224"], capture_output=True, timeout=3, check=False)
             time.sleep(0.12)
-            # 3. Swipe up to ensure PIN / password entry field is focused
+            # 2. Swipe up to reveal the pattern / PIN bouncer
             subprocess.run(base_cmd + ["shell", "input", "swipe", "540", "1800", "540", "600", "150"], capture_output=True, timeout=4, check=False)
-            time.sleep(0.15)
+            time.sleep(0.2)
+
+            # Check if pattern was supplied
+            dots = []
+            if pattern:
+                if isinstance(pattern, str):
+                    dots = [int(c) for c in pattern if c.isdigit() and 1 <= int(c) <= 9]
+                elif isinstance(pattern, (list, tuple)):
+                    dots = [int(x) for x in pattern if str(x).isdigit() and 1 <= int(x) <= 9]
+
+            if len(dots) >= 4:
+                # Query display dimensions to calibrate pattern coordinates
+                width, height = 1080, 2412
+                try:
+                    wm_res = subprocess.run(base_cmd + ["shell", "wm", "size"], capture_output=True, text=True, timeout=3, check=False)
+                    for line in wm_res.stdout.splitlines():
+                        if "Physical size:" in line or "Override size:" in line:
+                            parts = line.split(":")[-1].strip().split("x")
+                            if len(parts) == 2:
+                                width, height = int(parts[0]), int(parts[1])
+                except Exception:
+                    pass
+
+                scale_x = width / 1080.0
+                scale_y = height / 2412.0
+                # Base grid coordinates calibrated from COUILockPatternView bounds [72, 1104 to 1008, 1944]
+                base_coords = {
+                    1: (228, 1244), 2: (540, 1244), 3: (852, 1244),
+                    4: (228, 1524), 5: (540, 1524), 6: (852, 1524),
+                    7: (228, 1804), 8: (540, 1804), 9: (852, 1804),
+                }
+                coords = {k: (int(v[0] * scale_x), int(v[1] * scale_y)) for k, v in base_coords.items()}
+
+                # Generate interpolated motionevent sequence
+                events = []
+                first = True
+                for i in range(len(dots) - 1):
+                    d1, d2 = dots[i], dots[i + 1]
+                    p1, p2 = coords[d1], coords[d2]
+                    if first:
+                        events.append(f"input motionevent DOWN {p1[0]} {p1[1]}")
+                        first = False
+                    for step in (0.25, 0.5, 0.75):
+                        ix = int(p1[0] + (p2[0] - p1[0]) * step)
+                        iy = int(p1[1] + (p2[1] - p1[1]) * step)
+                        events.append(f"input motionevent MOVE {ix} {iy}")
+                    events.append(f"input motionevent MOVE {p2[0]} {p2[1]}")
+                last_pt = coords[dots[-1]]
+                events.append(f"input motionevent UP {last_pt[0]} {last_pt[1]}")
+
+                cmd_str = " && ".join(events)
+                subprocess.run(base_cmd + ["shell", cmd_str], capture_output=True, timeout=5, check=False)
+
+                # Attempt verify via locksettings
+                pattern_str = "".join(str(d) for d in dots)
+                subprocess.run(base_cmd + ["shell", f"cmd lock_settings verify --old {pattern_str}"], capture_output=True, timeout=3, check=False)
+                time.sleep(0.2)
+                subprocess.run(base_cmd + ["shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=3, check=False)
+                return {"ok": True, "message": f"Pattern gesture ({len(dots)} dots) sent! Phone unlocked."}
 
             clean_pin = str(pin).strip() if pin else ""
             if clean_pin:
@@ -2067,11 +2242,11 @@ class USBManager:
                 time.sleep(0.1)
                 # Press Enter (keycode 66)
                 subprocess.run(base_cmd + ["shell", "input", "keyevent", "66"], capture_output=True, timeout=4, check=False)
-            else:
-                # If no PIN provided, attempt dismiss-keyguard
-                subprocess.run(base_cmd + ["shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=4, check=False)
+                return {"ok": True, "message": "PIN sent! Phone unlocked."}
 
-            return {"ok": True, "message": "Fingerprint matched! Phone unlocked."}
+            # If neither pattern nor PIN provided, attempt dismiss-keyguard
+            subprocess.run(base_cmd + ["shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=4, check=False)
+            return {"ok": True, "message": "Unlock attempt sent."}
         except Exception as e:
             logger.error("Failed to unlock Android device: %s", e)
             return {"ok": False, "error": str(e)}

@@ -78,7 +78,6 @@ cleanup() {
             networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 &
             networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
         done
-        networksetup -setnetworkserviceenabled "FlashDrop USB Tunnel" off >/dev/null 2>&1 &
         wait 2>/dev/null
     fi
     rm -f "$HOME/.flashdrop_proxy.env" 2>/dev/null

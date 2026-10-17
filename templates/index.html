@@ -349,6 +349,69 @@
       </div>
     </div>
 
+    <!-- Pattern & PIN Unlock Modal -->
+    <div id="patternUnlockModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="patternUnlockModalTitle">
+      <div class="modal-card" style="max-width: 420px; text-align: center;">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span style="font-size: 1.4rem;">🔓</span>
+            <div>
+              <h3 id="patternUnlockModalTitle" style="margin: 0; font-size: 1.1rem;">Unlock Android from Mac</h3>
+              <p style="margin: 0; font-size: 0.78rem; color: var(--text-muted);">Enter pattern or PIN without waking or opening phone</p>
+            </div>
+          </div>
+          <button id="closePatternUnlockModal" class="modal-close-btn" aria-label="Close pattern unlock modal">&times;</button>
+        </div>
+
+        <div class="modal-body" style="padding: 16px 20px;">
+          <!-- Mode Tabs -->
+          <div style="display: flex; gap: 8px; justify-content: center; margin-bottom: 14px;">
+            <button id="patternModeTabBtn" class="btn btn-primary btn-xs active" type="button" style="padding: 5px 16px; font-weight: 600;">3x3 Pattern Pad</button>
+            <button id="pinModeTabBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 5px 16px;">Numeric PIN</button>
+          </div>
+
+          <!-- Pattern Pad View -->
+          <div id="patternPadView" style="display: flex; flex-direction: column; align-items: center; justify-content: center;">
+            <div style="position: relative; width: 260px; height: 260px; background: rgba(15, 23, 42, 0.7); border: 2px solid rgba(255,255,255,0.08); border-radius: 20px; padding: 10px; box-shadow: inset 0 2px 12px rgba(0,0,0,0.5);">
+              <canvas id="patternCanvas" width="240" height="240" style="touch-action: none; cursor: pointer; display: block; margin: 0 auto;"></canvas>
+            </div>
+            <div id="patternFeedback" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 10px; min-height: 22px;">
+              Connect at least 4 dots to unlock
+            </div>
+          </div>
+
+          <!-- PIN View -->
+          <div id="pinPadView" class="hidden" style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px 0;">
+            <input type="password" id="devicePinInput" class="ip-input" placeholder="Enter PIN / Passcode" style="max-width: 240px; text-align: center; font-size: 1.2rem; letter-spacing: 4px; padding: 10px 14px;" />
+            <span style="font-size: 0.78rem; color: var(--text-muted);">Press Enter or click Unlock below</span>
+          </div>
+
+          <!-- Remember pattern checkbox -->
+          <div style="margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 8px;">
+            <input type="checkbox" id="rememberPatternCheck" style="cursor: pointer; width: 16px; height: 16px; accent-color: #10b981;" />
+            <label for="rememberPatternCheck" style="font-size: 0.78rem; color: var(--text-muted); cursor: pointer; user-select: none;">
+              Remember on this Mac for 1-click unlock
+            </label>
+          </div>
+
+          <!-- Action buttons -->
+          <div style="margin-top: 14px; display: flex; gap: 10px; justify-content: center;">
+            <button id="clearPatternBtn" class="btn btn-secondary btn-sm" type="button" style="padding: 6px 16px;">Clear</button>
+            <button id="submitPatternUnlockBtn" class="btn btn-success btn-sm" type="button" style="padding: 6px 22px; font-weight: 600;">
+              <span class="btn-text">🔓 Unlock Device</span>
+              <span class="btn-spinner"></span>
+            </button>
+          </div>
+
+          <!-- Explanation Notice -->
+          <div style="margin-top: 14px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 0.75rem; color: var(--text-muted); text-align: left; line-height: 1.45;">
+            💡 <strong>Why does scrcpy show a black screen?</strong><br/>
+            Android's built-in <code>FLAG_SECURE</code> intentionally censors the password/pattern screen to prevent screen recording. As soon as you unlock with this pad (or draw the pattern on your physical phone), the black screen disappears and scrcpy immediately streams at 60 FPS!
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="container">
 
       <!-- Navbar / Header -->
@@ -565,11 +628,11 @@
                 <div id="tetherRequestBanner" class="tether-request-banner hidden">
                   <div class="tether-pulse-radar"></div>
                   <div class="tether-banner-content">
-                    <div class="tether-banner-title">📲 Connection Request Sent to Android!</div>
-                    <div class="tether-banner-desc">We woke up your phone screen and opened Settings. Look at your phone and tap <strong>"USB Tethering"</strong> switch to ON.</div>
+                    <div class="tether-banner-title">⚡ Activating High-Speed Wired Internet...</div>
+                    <div class="tether-banner-desc">Deploying high-speed USB tunnel over ADB cable. No need to toggle "USB Tethering" on phone — internet streams directly over the USB wire!</div>
                     <div class="tether-countdown-line">
                       <span class="btn-spinner" style="display: inline-block;"></span>
-                      <span id="tetherPollingText">Listening for wired connection from phone...</span>
+                      <span id="tetherPollingText">Configuring wired internet link to Mac...</span>
                     </div>
                   </div>
                 </div>
@@ -649,8 +712,11 @@
                   <span class="btn-text">🚀 Test Speed</span>
                   <span class="btn-spinner"></span>
                 </button>
-                <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Open Tethering settings">
-                  ⚙️ Settings
+                <button id="openTetherSettingsDirectBtn" type="button" class="btn btn-secondary btn-sm" title="Open Tethering settings on phone">
+                  ⚙️ Phone Settings
+                </button>
+                <button id="launchTetherkitBtn" type="button" class="btn btn-secondary btn-sm" title="Open TetherKit app on Mac">
+                  🔌 TetherKit
                 </button>
               </div>
             </div>
@@ -690,6 +756,14 @@
                   <div style="background: rgba(255,255,255,0.03); padding: 8px 10px; border-radius: 6px;">
                     <strong style="color: #34d399;">3. Phone Wi-Fi Hotspot (Instant Zero-Setup):</strong>
                     <div>Turn on Hotspot on Android phone and connect Mac Wi-Fi for full unthrottled 5G speed immediately without installing any drivers.</div>
+                  </div>
+                  <div style="background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.25); padding: 8px 10px; border-radius: 6px;">
+                    <strong style="color: #f87171;">⚠️ Mobile shows "Tethering error" or TetherKit not showing device?</strong>
+                    <div style="margin-top: 4px; color: #cbd5e1; font-size: 0.76rem; line-height: 1.45;">
+                      1. <strong>Direct USB Port:</strong> Plug cable directly into your Mac port — avoid multi-port USB hubs/dongles.<br>
+                      2. <strong>Developer Options:</strong> In Android <em>Settings ➔ Developer Options ➔ Default USB Configuration</em>, select <strong>"USB Tethering"</strong> (or RNDIS) and replug.<br>
+                      3. <strong>Zero-Switch FlashDrop Tunnel:</strong> You do NOT need to toggle USB Tethering on the phone! Just click <strong>"⚡ Connect Mobile Internet (USB)"</strong> above — FlashDrop will tunnel web traffic over the ADB wire automatically.
+                    </div>
                   </div>
                 </div>
               </div>
@@ -772,8 +846,8 @@
 
               <!-- Active USB Actions Section (Shown when device is detected) -->
               <div id="usbActionsArea" class="usb-actions-area hidden">
-                <!-- Device Picker if multiple -->
-                <div class="usb-picker-row">
+                <!-- Device Picker (Hidden - device card above already handles selection) -->
+                <div class="usb-picker-row" style="display: none;">
                   <label class="input-label" for="usbDeviceSelect">Selected USB Device</label>
                   <select id="usbDeviceSelect" class="ip-input usb-select"></select>
                 </div>
@@ -847,7 +921,43 @@
             </div>
           </section>
 
-          <!-- Android Screen Mirroring Card (Positioned immediately below Device Connection) -->
+          <!-- Receiver Inbox Card (Positioned immediately below Device Connection) -->
+          <section class="card inbox-card" id="inboxSection">
+            <div class="card-header">
+              <div class="card-title-wrap">
+                <span style="font-size: 1.3rem;">📥</span>
+                <h3>Received Files</h3>
+              </div>
+              <span class="counter-badge" id="inboxCountBadge">0</span>
+            </div>
+            <p class="card-subtitle">Files received securely from connected peers</p>
+
+            <!-- Search & Actions Toolbar -->
+            <div class="section-toolbar">
+              <input type="text" id="inboxSearch" placeholder="🔍 Search received..." class="inbox-search-input" />
+              <div class="btn-group">
+                <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
+                <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">📥 Save</button>
+                <button id="openAiChatInboxBtn" class="btn btn-secondary btn-sm" title="Chat with received files using Gemini">⚡ Ask AI</button>
+                <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete</button>
+                <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Clear All</button>
+                <button id="refreshInbox" class="btn btn-secondary btn-sm" title="Refresh Inbox">🔄</button>
+              </div>
+            </div>
+
+            <!-- Inbox Files List -->
+            <div class="scrollable-list">
+              <ul id="inboxList" class="file-items"></ul>
+            </div>
+
+            <div id="emptyInboxMessage" class="empty-message-box">
+              <div class="empty-icon">📥</div>
+              <p class="empty-title">No files received yet</p>
+              <p class="empty-subtitle">Received files will appear here ready to download</p>
+            </div>
+          </section>
+
+          <!-- Android Screen Mirroring Card (Positioned below Received Files) -->
           <section class="card mirror-card" id="mirrorSection">
             <div class="card-header">
               <div class="card-title-wrap">
@@ -918,24 +1028,23 @@
               <!-- Remote Wake, Screen Power & Stealth PIN Unlock -->
               <div class="mirror-remote-controls">
                 <div class="mirror-remote-row">
-                  <button id="wakeAndroidPhoneBtn" class="btn btn-secondary btn-sm" type="button" title="Wake phone display system">
-                    <span class="btn-icon">⚡</span>
-                    <span class="btn-text">Wake Screen</span>
-                    <span class="btn-spinner"></span>
+                  <button id="openPatternUnlockModalBtn" class="btn btn-secondary btn-sm" type="button" title="Unlock phone with Pattern directly from Mac" style="width: 100%;">
+                    <span class="btn-icon">🔓</span>
+                    <span class="btn-text">Pattern / PIN Unlock</span>
                   </button>
-                  <div class="screen-power-btn-group" style="display: flex; gap: 4px; background: rgba(255,255,255,0.05); padding: 3px; border-radius: 8px; border: 1px solid var(--border-color); flex: 1;">
-                    <button id="phoneScreenOffBtn" class="btn btn-secondary btn-sm" type="button" title="Screen Off: Physical phone is black, full access on Mac" style="flex: 1; height: 34px; font-size: 0.8rem; padding: 0 12px;">
-                      <span class="btn-icon">🕶️</span>
-                      <span class="btn-text">Screen Off (Mac Only)</span>
-                    </button>
-                    <button id="phoneScreenOnBtn" class="btn btn-secondary btn-sm active" type="button" title="Screen On: Both Mac and Phone move simultaneously" style="flex: 1; height: 34px; font-size: 0.8rem; padding: 0 12px;">
-                      <span class="btn-icon">💡</span>
-                      <span class="btn-text">Screen On (Both Devices)</span>
-                    </button>
-                  </div>
+                </div>
+                <div class="screen-power-btn-group" role="group" aria-label="Phone screen power mode">
+                  <button id="phoneScreenOffBtn" class="btn btn-secondary btn-sm" type="button" title="Screen Off: Physical phone is black, full access on Mac">
+                    <span class="btn-icon">🕶️</span>
+                    <span class="btn-text">Screen Off (Mac Only)</span>
+                  </button>
+                  <button id="phoneScreenOnBtn" class="btn btn-secondary btn-sm active" type="button" title="Screen On: Both Mac and Phone move simultaneously">
+                    <span class="btn-icon">💡</span>
+                    <span class="btn-text">Screen On (Both Devices)</span>
+                  </button>
                 </div>
                 <div class="mirror-remote-tip">
-                  📱 <strong>Screen Controls:</strong> Click <strong>Screen Off</strong> to keep the physical phone screen dark while accessing it through Mac. Click <strong>Screen On</strong> so both Mac and mobile move simultaneously!
+                  📱 <strong>Screen Controls:</strong> Click <strong>Pattern Unlock</strong> to enter your pattern from Mac. Click <strong>Screen Off</strong> to keep phone dark, or <strong>Screen On</strong> for simultaneous dual-device control!
                 </div>
               </div>
 
@@ -986,7 +1095,6 @@
                         <strong>📱 Realme RMX3842 (f63c104c)</strong>
                         <small>Direct USB Cable • Zero-Lag Ready</small>
                       </label>
-                      <span class="device-status-badge badge-connected">🟢 Connected</span>
                     </div>
                   </div>
 
@@ -1112,43 +1220,6 @@
                   <li><strong>Mac Shortcuts in Mirror Window:</strong> <code>Cmd+O</code> (Toggle physical screen ON/OFF), <code>Cmd+P</code> (Power / Sleep), <code>Cmd+H</code> (Home), <code>Cmd+B</code> (Back / Right-Click), <code>Cmd+S</code> (App Switcher), <code>Cmd+N</code> (Notifications).</li>
                 </ul>
               </div>
-            </div>
-          </section>
-
-
-          <!-- Receiver Inbox Card -->
-          <section class="card inbox-card" id="inboxSection">
-            <div class="card-header">
-              <div class="card-title-wrap">
-                <span style="font-size: 1.3rem;">📥</span>
-                <h3>Received Files</h3>
-              </div>
-              <span class="counter-badge" id="inboxCountBadge">0</span>
-            </div>
-            <p class="card-subtitle">Files received securely from connected peers</p>
-
-            <!-- Search & Actions Toolbar -->
-            <div class="section-toolbar">
-              <input type="text" id="inboxSearch" placeholder="🔍 Search received..." class="inbox-search-input" />
-              <div class="btn-group">
-                <button id="selectAllInbox" class="btn btn-secondary btn-sm">Select All</button>
-                <button id="downloadSelectedInbox" class="btn btn-secondary btn-sm">📥 Save</button>
-                <button id="openAiChatInboxBtn" class="btn btn-secondary btn-sm" title="Chat with received files using Gemini">⚡ Ask AI</button>
-                <button id="deleteSelectedInbox" class="btn btn-secondary btn-sm">Delete</button>
-                <button id="deleteAllInbox" class="btn btn-danger-outline btn-sm">Clear All</button>
-                <button id="refreshInbox" class="btn btn-secondary btn-sm" title="Refresh Inbox">🔄</button>
-              </div>
-            </div>
-
-            <!-- Inbox Files List -->
-            <div class="scrollable-list">
-              <ul id="inboxList" class="file-items"></ul>
-            </div>
-
-            <div id="emptyInboxMessage" class="empty-message-box">
-              <div class="empty-icon">📥</div>
-              <p class="empty-title">No files received yet</p>
-              <p class="empty-subtitle">Received files will appear here ready to download</p>
             </div>
           </section>
         </div>

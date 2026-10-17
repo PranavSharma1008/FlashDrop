@@ -3,12 +3,12 @@ services:
     name: flashdrop
     env: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --host 0.0.0.0 --port $PORT
+    startCommand: gunicorn -w 1 -b 0.0.0.0:$PORT app:app
     envVars:
       - key: PORT
         value: 5000
-      - key: PYTHON_VERSION
-        value: 3.9.0
+      - key: GEMINI_API_KEY
+        sync: false
 
 
 

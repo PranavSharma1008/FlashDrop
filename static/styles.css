@@ -3412,6 +3412,8 @@ input:checked + .slider:before {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .mirror-remote-row {
@@ -3419,10 +3421,11 @@ input:checked + .slider:before {
   gap: 8px;
   align-items: center;
   width: 100%;
+  box-sizing: border-box;
 }
 
 .mirror-remote-row .btn {
-  height: 38px;
+  height: 36px;
   font-size: 0.8rem;
   font-weight: 600;
   white-space: nowrap;
@@ -3430,90 +3433,54 @@ input:checked + .slider:before {
   align-items: center;
   justify-content: center;
   gap: 6px;
-}
-
-.mirror-pin-wrapper {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: center;
-}
-
-.mirror-pin-input {
   width: 100%;
-  height: 38px;
-  border-radius: 8px;
-  padding: 0 34px 0 12px;
-  font-size: 0.86rem;
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
-  color: var(--text-main);
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  flex: 1;
+  box-sizing: border-box;
+  padding: 0 10px;
 }
 
-.mirror-pin-input:focus {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+#openPatternUnlockModalBtn {
+  border-color: rgba(99, 102, 241, 0.4) !important;
+  color: #818cf8 !important;
 }
 
-.mirror-pin-toggle-btn {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 0.95rem;
-  padding: 4px;
-  opacity: 0.6;
-  transition: opacity 0.15s ease;
-}
-
-.mirror-pin-toggle-btn:hover {
-  opacity: 1;
-}
-
-.fingerprint-unlock-btn {
-  flex: 1 !important;
-  background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
-  border-color: #059669 !important;
-  color: #ffffff !important;
-  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.3) !important;
-  font-weight: 600 !important;
-  transition: all 0.2s ease !important;
-}
-
-.fingerprint-unlock-btn:hover {
-  background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
-  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.45) !important;
-  transform: translateY(-1px);
-}
-
-.fingerprint-unlock-btn:active {
-  transform: translateY(0);
+#openPatternUnlockModalBtn:hover {
+  background: rgba(99, 102, 241, 0.12) !important;
+  border-color: rgba(99, 102, 241, 0.6) !important;
+  color: #a5b4fc !important;
 }
 
 .screen-power-btn-group {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 4px;
   background: rgba(255, 255, 255, 0.05);
   padding: 3px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   align-items: center;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .screen-power-btn-group .btn {
-  height: 32px !important;
-  font-size: 0.76rem !important;
-  padding: 0 10px !important;
+  height: 34px !important;
+  font-size: 0.78rem !important;
+  padding: 0 8px !important;
   border-radius: 6px !important;
   transition: all 0.15s ease !important;
   border: none !important;
   background: transparent !important;
   color: var(--text-muted) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 .screen-power-btn-group .btn:hover {
@@ -3526,6 +3493,15 @@ input:checked + .slider:before {
   color: #ffffff !important;
   font-weight: 700 !important;
   box-shadow: 0 2px 8px rgba(59, 130, 246, 0.4) !important;
+}
+
+@media (max-width: 480px) {
+  .mirror-remote-row {
+    grid-template-columns: 1fr;
+  }
+  .screen-power-btn-group {
+    grid-template-columns: 1fr;
+  }
 }
 
 .mirror-remote-tip {

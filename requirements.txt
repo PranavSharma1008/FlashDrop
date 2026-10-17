@@ -1,4 +1,5 @@
 Flask
+gunicorn
 pyOpenSSL
 google-genai
 pypdf

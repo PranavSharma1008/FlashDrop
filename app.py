@@ -15,7 +15,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from flask import Flask, jsonify, render_template, request, Response, stream_with_context, send_from_directory
+import mimetypes
+from flask import Flask, jsonify, render_template, request, Response, stream_with_context, send_from_directory, send_file
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -455,7 +456,11 @@ def contact_page():
 @app.get("/download/<path:filename>")
 def download_file(filename: str):
     safe_name = os.path.basename(filename)
-    incoming = transfer_manager.get_incoming_file(safe_name) or _find_file_info(safe_name)
+    incoming = (
+        transfer_manager.get_incoming_file(filename)
+        or transfer_manager.get_incoming_file(safe_name)
+        or _find_file_info(filename, safe_name)
+    )
     if not incoming:
         return jsonify({"error": "File not found"}), 404
 
@@ -463,44 +468,19 @@ def download_file(filename: str):
     if not file_path.exists() or not file_path.is_file():
         return jsonify({"error": "File not found"}), 404
 
-    file_size = file_path.stat().st_size
-    
-    content_type = "application/octet-stream"
-    if safe_name.lower().endswith(('.txt', '.md', '.py', '.js', '.html', '.css', '.json', '.xml')):
-        content_type = "text/plain"
-    elif safe_name.lower().endswith(('.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp')):
-        content_type = "image/jpeg"
-    elif safe_name.lower().endswith(('.mp4', '.avi', '.mkv', '.mov')):
-        content_type = "video/mp4"
-    elif safe_name.lower().endswith(('.mp3', '.wav', '.flac')):
-        content_type = "audio/mpeg"
-    elif safe_name.lower().endswith(('.pdf',)):
-        content_type = "application/pdf"
-    elif safe_name.lower().endswith(('.zip', '.rar', '.7z', '.tar', '.gz')):
-        content_type = "application/zip"
+    download_name = incoming.get("name", safe_name)
+    mime_type, _ = mimetypes.guess_type(download_name)
+    if not mime_type:
+        mime_type = "application/octet-stream"
 
-    def generate():
-        with file_path.open("rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                yield chunk
-
-    response = Response(
-        stream_with_context(generate()),
-        content_type=content_type,
-        headers={
-            "Content-Disposition": f'attachment; filename="{safe_name}"',
-            "Content-Length": str(file_size),
-            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-            "Pragma": "no-cache",
-            "Expires": "0",
-            "X-Accel-Buffering": "no",
-            "Accept-Ranges": "none",
-        },
+    return send_file(
+        file_path,
+        as_attachment=True,
+        download_name=download_name,
+        mimetype=mime_type,
+        max_age=0,
+        conditional=True,
     )
-    return response
 
 
 @app.get("/download-outbox/<file_id>")
@@ -514,44 +494,19 @@ def download_outbox_file(file_id: str):
         return jsonify({"error": "File not found"}), 404
 
     safe_name = outbox_file["name"]
-    file_size = file_path.stat().st_size
+    mime_type, _ = mimetypes.guess_type(safe_name)
+    if not mime_type:
+        mime_type = "application/octet-stream"
 
-    content_type = "application/octet-stream"
-    if safe_name.lower().endswith(('.txt', '.md', '.py', '.js', '.html', '.css', '.json', '.xml')):
-        content_type = "text/plain"
-    elif safe_name.lower().endswith(('.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp')):
-        content_type = "image/jpeg"
-    elif safe_name.lower().endswith(('.mp4', '.avi', '.mkv', '.mov')):
-        content_type = "video/mp4"
-    elif safe_name.lower().endswith(('.mp3', '.wav', '.flac')):
-        content_type = "audio/mpeg"
-    elif safe_name.lower().endswith(('.pdf',)):
-        content_type = "application/pdf"
-    elif safe_name.lower().endswith(('.zip', '.rar', '.7z', '.tar', '.gz')):
-        content_type = "application/zip"
-
-    def generate():
-        with file_path.open("rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                yield chunk
-
-    response = Response(
-        stream_with_context(generate()),
-        content_type=content_type,
-        headers={
-            "Content-Disposition": f"attachment; filename={safe_name}",
-            "Content-Length": str(file_size),
-            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
-            "Pragma": "no-cache",
-            "Expires": "0",
-            "X-Accel-Buffering": "no",
-            "Accept-Ranges": "none",
-        },
+    return send_file(
+        file_path,
+        as_attachment=True,
+        download_name=safe_name,
+        mimetype=mime_type,
+        max_age=0,
+        conditional=True,
     )
-    return response
+
 
 
 @app.post("/api/download-zip")
@@ -701,16 +656,19 @@ def purge_storage():
 def remove_outbox_file(file_id: str):
     if file_id == "all":
         count = transfer_manager.clear_all_outbox()
+        rag_engine.clear_all_index()
         return jsonify({"ok": True, "count": count})
     success = transfer_manager.remove_outbox_file(file_id)
     if not success:
         return jsonify({"ok": False, "error": "File not found."}), 404
+    rag_engine.delete_file_index(file_id)
     return jsonify({"ok": True})
 
 
 @app.delete("/api/inbox/all")
 def clear_all_inbox():
     count = transfer_manager.clear_all_inbox()
+    rag_engine.clear_all_index()
     return jsonify({"ok": True, "count": count})
 
 
@@ -729,10 +687,13 @@ def cleanup_inbox():
 def remove_inbox_file(filename: str):
     if filename == "all":
         count = transfer_manager.clear_all_inbox()
+        rag_engine.clear_all_index()
         return jsonify({"ok": True, "count": count})
     success = transfer_manager.remove_inbox_file(filename)
     if not success:
         return jsonify({"ok": False, "error": "File not found."}), 404
+    rag_engine.delete_file_index(filename)
+    rag_engine.delete_file_index(os.path.basename(filename))
     return jsonify({"ok": True})
 
 

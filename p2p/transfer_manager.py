@@ -123,11 +123,13 @@ class TransferManager:
             from .config import INBOX_DIR
             if INBOX_DIR.is_dir():
                 with self._lock:
+                    existing_paths = {Path(meta["stored_path"]).resolve() for meta in self.incoming_files.values() if "stored_path" in meta}
+                    existing_names = {meta.get("name") for meta in self.incoming_files.values()}
                     for p in INBOX_DIR.iterdir():
                         if p.is_file() and not p.name.startswith("."):
-                            file_id = p.name
-                            if file_id not in self.incoming_files:
+                            if p.resolve() not in existing_paths and p.name not in self.incoming_files and p.name not in existing_names:
                                 stat = p.stat()
+                                file_id = str(uuid.uuid4())
                                 self.incoming_files[file_id] = {
                                     "file_id": file_id,
                                     "name": p.name,
@@ -137,6 +139,8 @@ class TransferManager:
                                     "status": "completed",
                                     "peer_ip": "127.0.0.1",
                                 }
+                                existing_paths.add(p.resolve())
+                                existing_names.add(p.name)
         except Exception:
             pass
 
@@ -156,13 +160,14 @@ class TransferManager:
 
     def get_incoming_file(self, filename: str) -> dict | None:
         self._sync_inbox_from_disk()
+        safe_name = os.path.basename(filename)
         with self._lock:
             if filename in self.incoming_files:
                 meta = self.incoming_files[filename]
                 if Path(meta["stored_path"]).is_file():
                     return dict(meta)
             for file_meta in self.incoming_files.values():
-                if file_meta["name"] == filename and Path(file_meta["stored_path"]).is_file():
+                if (file_meta.get("name") == filename or file_meta.get("name") == safe_name or file_meta.get("file_id") == filename) and Path(file_meta["stored_path"]).is_file():
                     return dict(file_meta)
         return None
 
@@ -611,9 +616,17 @@ class TransferManager:
                             f"Size mismatch for {file_name}: expected {expected_size}, got {written_bytes}"
                         )
 
-                    final_path = TMP_DIR / f"{uuid.uuid4()}_{file_name}"
-                    temp_path.replace(final_path)
-                    self._register_incoming_file(peer_ip, file_name, final_path, expected_size)
+                    from .config import INBOX_DIR
+                    safe_name = os.path.basename(file_name)
+                    dest_path = INBOX_DIR / safe_name
+                    counter = 1
+                    stem = Path(safe_name).stem
+                    ext = Path(safe_name).suffix
+                    while dest_path.exists():
+                        dest_path = INBOX_DIR / f"{stem}_{counter}{ext}"
+                        counter += 1
+                    temp_path.replace(dest_path)
+                    self._register_incoming_file(peer_ip, dest_path.name, dest_path, expected_size)
                     self._remove_receiving_progress(peer_ip, file_name)
                     _send_json_line(conn, {"ok": True})
 
@@ -674,6 +687,9 @@ class TransferManager:
 
     def remove_inbox_file(self, identifier: str) -> bool:
         safe_name = os.path.basename(identifier)
+        from .config import INBOX_DIR
+        disk_file = INBOX_DIR / safe_name
+        removed = False
         with self._lock:
             if identifier in self.incoming_files:
                 file_meta = self.incoming_files.pop(identifier)
@@ -683,9 +699,9 @@ class TransferManager:
                         file_path.unlink()
                     except OSError:
                         pass
-                return True
+                removed = True
             for file_id, file_meta in list(self.incoming_files.items()):
-                if file_meta["name"] == safe_name:
+                if file_meta["name"] == safe_name or file_meta["name"] == identifier or file_id == identifier:
                     file_path = Path(file_meta["stored_path"])
                     if file_path.exists() and file_path.is_file():
                         try:
@@ -693,8 +709,14 @@ class TransferManager:
                         except OSError:
                             pass
                     del self.incoming_files[file_id]
-                    return True
-        return False
+                    removed = True
+        if disk_file.exists() and disk_file.is_file():
+            try:
+                disk_file.unlink()
+                removed = True
+            except OSError:
+                pass
+        return removed
 
     def clear_all_inbox(self) -> int:
         count = 0

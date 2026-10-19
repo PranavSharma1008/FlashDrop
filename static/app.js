@@ -135,9 +135,12 @@ function fmtBytes(bytes) {
   return `${parseFloat(val)} ${units[p]}`;
 }
 
-function triggerDownload(url) {
+function triggerDownload(url, filename) {
   const a = document.createElement('a');
   a.href = url;
+  if (filename) {
+    a.download = filename;
+  }
   a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
@@ -145,18 +148,13 @@ function triggerDownload(url) {
 }
 
 function saveInboxFileToDownloads(filename, fileId) {
-  triggerDownload(`/download/${encodeURIComponent(filename)}`);
-  setTimeout(async () => {
-    try {
-      const id = fileId || filename;
-      await fetchJSON(`/api/inbox/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await refreshInbox();
-    } catch (_) {}
-  }, 1500);
+  triggerDownload(`/download/${encodeURIComponent(filename)}`, filename);
+  Toast.success(`⬇️ Downloading ${filename}...`);
 }
 
-function saveOutboxFileToDownloads(fileId) {
-  triggerDownload(`/download-outbox/${encodeURIComponent(fileId)}`);
+function saveOutboxFileToDownloads(fileId, filename) {
+  triggerDownload(`/download-outbox/${encodeURIComponent(fileId)}`, filename);
+  Toast.success("⬇️ Starting download...");
 }
 
 function normalizePercent(value) {
@@ -1593,16 +1591,9 @@ async function downloadSelectedAsZip() {
     URL.revokeObjectURL(url);
 
     Toast.success(`📦 ZIP Archive downloaded! (${selectedCount} files)`);
-
     if (!isOutbox) {
-      const toDelete = [...state.selectedInbox];
-      setTimeout(async () => {
-        for (const name of toDelete) {
-          await fetchJSON(`/api/inbox/${encodeURIComponent(name)}`, { method: "DELETE" }).catch(() => {});
-        }
-        state.selectedInbox.clear();
-        await refreshInbox();
-      }, 1000);
+      state.selectedInbox.clear();
+      renderInbox(state.inboxFiles);
     }
   } catch (err) {
     Toast.error(`Failed to download ZIP: ${err.message}`);
@@ -4033,17 +4024,21 @@ function updateAiDocBanner() {
   const statusEl = byId("aiDocStatusText");
   const indexBtn = byId("aiIndexCurrentDocBtn");
   const clearBtn = byId("aiClearCurrentDocIndexBtn");
+  const clearAllBtn = byId("aiClearAllDocsBtn");
 
   if (!ragState.activeFiles || ragState.activeFiles.length === 0) {
     if (nameEl) nameEl.textContent = "All Indexed Documents";
+    const count = Math.floor(ragState.indexedFiles.size / 2);
     if (statusEl) {
-      const count = Math.floor(ragState.indexedFiles.size / 2);
       statusEl.textContent = count > 0 ? `Querying across ${count} indexed document(s).` : "No documents indexed yet.";
     }
     if (indexBtn) indexBtn.style.display = "none";
     if (clearBtn) clearBtn.style.display = "none";
+    if (clearAllBtn) clearAllBtn.style.display = count > 0 ? "inline-flex" : "none";
     return;
   }
+
+  if (clearAllBtn) clearAllBtn.style.display = "none";
 
   if (ragState.activeFiles.length === 1) {
     const f = ragState.activeFiles[0];
@@ -4279,6 +4274,34 @@ async function clearCurrentDocumentIndex() {
     }
   } catch (e) {
     Toast.error("Failed to delete index: " + e.message);
+  }
+}
+
+async function clearAllAiMemory() {
+  try {
+    const res = await fetchJSON("/api/rag/file/all", {
+      method: "DELETE",
+    });
+    ragState.indexedFiles.clear();
+    ragState.activeFiles = [];
+    ragState.activeFileId = null;
+    ragState.activeFilename = null;
+
+    const chatContainer = byId("aiChatMessages");
+    if (chatContainer) {
+      chatContainer.innerHTML = `
+        <div class="ai-message assistant-message">
+          <div class="ai-message-bubble">
+            👋 <strong>FlashDrop AI memory is clear!</strong><br>
+            All previous document indexes and task histories have been wiped. Select a file or transfer new files to ask questions.
+          </div>
+        </div>
+      `;
+    }
+    updateAiDocBanner();
+    Toast.success("🧹 All previous tasks and AI document memory wiped clean.");
+  } catch (e) {
+    Toast.error("Failed to clear AI memory: " + e.message);
   }
 }
 
@@ -4688,6 +4711,10 @@ window.addEventListener("DOMContentLoaded", () => {
   if (aiSaveConfigBtn) aiSaveConfigBtn.addEventListener("click", saveRagConfig);
   if (aiIndexCurrentDocBtn) aiIndexCurrentDocBtn.addEventListener("click", indexCurrentDocument);
   if (aiClearCurrentDocIndexBtn) aiClearCurrentDocIndexBtn.addEventListener("click", clearCurrentDocumentIndex);
+  const aiClearAllMemoryBtn = byId("aiClearAllMemoryBtn");
+  if (aiClearAllMemoryBtn) aiClearAllMemoryBtn.addEventListener("click", clearAllAiMemory);
+  const aiClearAllDocsBtn = byId("aiClearAllDocsBtn");
+  if (aiClearAllDocsBtn) aiClearAllDocsBtn.addEventListener("click", clearAllAiMemory);
   if (aiSendQueryBtn) aiSendQueryBtn.addEventListener("click", sendAiQuery);
 
   if (aiQueryInput) {

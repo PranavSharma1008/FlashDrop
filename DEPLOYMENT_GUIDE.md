@@ -1,147 +1,103 @@
-# FlashDrop Deployment Guide
+# 🚀 FlashDrop Deployment Guide
 
-## 🚀 Hosting FlashDrop Online
+FlashDrop supports two primary ways to be hosted online:
 
-FlashDrop is a Python Flask application with P2P functionality. This guide shows you how to host it online so it can be accessed via Chrome browser.
+| Deployment Method | Best For | Hardware Features (USB Tethering & Mirroring) | Setup Difficulty |
+| :--- | :--- | :---: | :---: |
+| **Method 1: Cloudflare Tunnel (`./cloudfare.sh`)** | Personal use, accessing your Mac & phone over 5G/LTE from anywhere | ✅ Full Support (runs on your Mac) | ⭐ Easiest (1 command) |
+| **Method 2: Cloud PaaS (Render / Railway)** | Multi-user online drop box & Gemini AI document chat | ❌ Disabled (no physical USB in cloud) | ⭐⭐ Moderate |
 
-## 🌐 Recommended Hosting Platforms
+---
 
-### Option 1: Railway (Easiest)
-- Free tier available
-- Automatic deployment from GitHub
-- Supports Python Flask apps
-- Built-in SSL certificates
+## 🌐 Method 1: Host via Cloudflare Tunnel (Recommended)
 
-### Option 2: Render
-- Free tier available
-- Simple deployment
-- Good for Flask applications
-- Automatic HTTPS
+This method turns your local FlashDrop instance into a secure, globally accessible HTTPS website without opening ports on your home router.
 
-### Option 3: PythonAnywhere
-- Free tier available
-- Specialized for Python apps
-- Easy setup
-- Good for beginners
+### Why this is the best method:
+- **Zero Cost**: 100% free with unlimited bandwidth.
+- **Genuine SSL**: Includes a trusted DigiCert/Cloudflare certificate with no browser warnings.
+- **Keeps USB & Screen Mirroring**: Because the server runs directly on your Mac, your connected Android or iPhone can still be mirrored, controlled, and tethered.
+- **Bypasses CGNAT & Firewalls**: Works even on restrictive Wi-Fi networks (college, office, mobile hotspot).
 
-## 📋 Step-by-Step Deployment (Railway)
+### Step-by-Step Setup:
+1. Install Cloudflare's tunnel CLI (one-time setup):
+   ```bash
+   brew install cloudflared
+   ```
+2. Run the automated FlashDrop tunnel launcher:
+   ```bash
+   chmod +x cloudfare.sh
+   ./cloudfare.sh
+   ```
+3. Copy the live HTTPS URL printed in your terminal:
+   ```text
+   +--------------------------------------------------------------------------------------------+
+   |  Your quick Tunnel has been created! Visit it at:                                          |
+   |  https://your-unique-name.trycloudflare.com                                                |
+   +--------------------------------------------------------------------------------------------+
+   ```
+4. Open the link on any device (even on 5G mobile data) from anywhere in the world!
+5. To stop, simply press `Ctrl + C` in your terminal.
 
-### 1. Prepare Your Code
+---
+
+## ☁️ Method 2: Host on Render (Production Cloud PaaS)
+
+Deploy FlashDrop to [Render](https://render.com) for 24/7 web access.
+
+### 1. Requirements Checklist
+- [x] `gunicorn` included in `requirements.txt`
+- [x] `Procfile` configured: `web: gunicorn -w 1 -b 0.0.0.0:$PORT app:app`
+- [x] Dynamic `PORT` environment handling in `p2p/config.py`
+- [x] Single worker (`-w 1`) to prevent internal TCP port `9009` binding collisions
+
+### 2. Prepare & Push Code to GitHub
 ```bash
-cd /Users/pranavsharma/Documents/Projects/Ip
-git init
 git add .
-git commit -m "Initial commit for FlashDrop deployment"
+git commit -m "Configure production cloud deployment"
+git push origin main
 ```
 
-### 2. Create GitHub Repository
-1. Go to GitHub.com
-2. Create a new private repository
-3. Push your code:
-```bash
-git remote add origin https://github.com/yourusername/flashdrop.git
-git branch -M main
-git push -u origin main
-```
+### 3. Create Web Service on Render
+1. Go to [dashboard.render.com](https://dashboard.render.com) and log in.
+2. Click **New +** ➔ **Web Service**.
+3. Connect your GitHub repository.
+4. Configure the service:
+   - **Name**: `flashdrop`
+   - **Runtime**: `Python 3`
+   - **Build Command**: `pip install -r requirements.txt`
+   - **Start Command**: `gunicorn -w 1 -b 0.0.0.0:$PORT app:app`
+   - **Plan**: `Free`
+5. Expand **Advanced** ➔ **Add Environment Variable**:
+   - Key: `GEMINI_API_KEY`
+   - Value: `Your Google Gemini API Key`
+6. Click **Create Web Service**.
 
-### 3. Deploy to Railway
-1. Go to [railway.app](https://railway.app)
-2. Sign up/login with GitHub
-3. Click "New Project" → "Deploy from GitHub repo"
-4. Select your flashdrop repository
-5. Railway will automatically detect it's a Python app
-6. Click "Deploy"
+### 4. Enable Persistent Disk (Prevent File Erasure on Restart)
+On free cloud tiers, the filesystem is ephemeral and wipes when the service restarts. To make uploads persistent:
+1. In your Render Dashboard, go to **Disks** ➔ **Add Disk**.
+2. **Name**: `flashdrop-storage`
+3. **Mount Path**: `/opt/render/project/src/data`
+4. **Size**: `1 GB` (or desired size).
+5. Save changes.
 
-### 4. Configure Environment
-Railway will automatically:
-- Install dependencies from requirements.txt
-- Start the Flask app using Procfile
-- Assign a public URL
-- Set up SSL certificates
+---
 
-### 5. Access Your App
-- Railway will provide a URL like: `https://flashdrop-production.up.railway.app`
-- Open this URL in Chrome to access your FlashDrop app
+## 🚂 Method 3: Host on Railway
 
-## 📋 Step-by-Step Deployment (Render)
+1. Sign in at [railway.app](https://railway.app) with GitHub.
+2. Click **New Project** ➔ **Deploy from GitHub repo**.
+3. Select your FlashDrop repository.
+4. In **Variables**, add:
+   - `GEMINI_API_KEY`: Your Gemini API key
+5. Railway automatically detects `Procfile` and assigns a public HTTPS domain.
 
-### 1. Prepare Your Code
-Same as Railway steps above
+---
 
-### 2. Create GitHub Repository
-Same as Railway steps above
+## 🛠️ Common Cloud Deployment Questions
 
-### 3. Deploy to Render
-1. Go to [render.com](https://render.com)
-2. Sign up/login with GitHub
-3. Click "New" → "Web Service"
-4. Connect your GitHub repository
-5. Render will detect the render.yaml file
-6. Click "Create Web Service"
+### Q: Why do I need `-w 1` (single worker) in Gunicorn?
+FlashDrop initializes a background raw TCP socket receiver on port `9009` ([tcp_server.py](p2p/tcp_server.py)) for high-speed local P2P streaming. If you run multiple Gunicorn workers (`-w 4`), each worker process tries to bind port `9009` simultaneously, resulting in `OSError: Address already in use`. `-w 1` ensures smooth, collision-free operation.
 
-### 4. Access Your App
-- Render will provide a URL like: `https://flashdrop.onrender.com`
-- Open this URL in Chrome to access your FlashDrop app
-
-## 🔧 Important Notes
-
-### P2P Limitations
-- FlashDrop uses P2P TCP connections
-- On cloud hosting, P2P may have limitations
-- Both devices need internet connectivity
-- Firewall settings may affect connections
-
-### Data Storage
-- Cloud hosting has temporary storage
-- Files are stored in temporary directories
-- Auto-delete after transfer is recommended
-- Consider using cloud storage for persistence
-
-### Performance
-- Free tiers may have resource limits
-- Large file transfers may timeout
-- Consider upgrading for production use
-
-## 🌍 Accessing Your Deployed App
-
-### From Any Device
-1. Get your deployed URL (e.g., `https://flashdrop.onrender.com`)
-2. Open in Chrome browser
-3. The app will work the same as local version
-4. Share the URL with others to test
-
-### Network Considerations
-- Both devices need internet access
-- P2P connections work over internet
-- May need to configure firewall settings
-- Some networks may block P2P connections
-
-## 🎯 Next Steps
-
-1. **Deploy**: Follow the steps above for Railway or Render
-2. **Test**: Access your deployed URL in Chrome
-3. **Share**: Share the URL with others for testing
-4. **Monitor**: Check logs for any issues
-5. **Upgrade**: Consider paid plans for better performance
-
-## 📞 Support
-
-If you encounter issues:
-- Check platform logs for errors
-- Verify all files are committed to Git
-- Ensure requirements.txt has all dependencies
-- Check firewall and network settings
-- Review platform documentation
-
-## ✅ Deployment Checklist
-
-- [ ] Code committed to GitHub
-- [ ] requirements.txt updated with all dependencies
-- [ ] Procfile created for deployment
-- [ ] render.yaml created (for Render)
-- [ ] Repository pushed to GitHub
-- [ ] Connected to hosting platform
-- [ ] Deployment successful
-- [ ] App accessible via URL
-- [ ] Tested file sharing functionality
-- [ ] Monitored for errors
+### Q: Why do USB Tethering and Screen Mirroring say "No device connected" on Render/Railway?
+Physical features (USB cables, ADB, `scrcpy` 60 FPS screen mirroring, and TetherKit) require a physical cable connected between your computer and your phone. Remote cloud data centers in Oregon or Frankfurt do not have physical cables connected to your personal phone. If you need USB and screen mirroring, use **Method 1 (Cloudflare Tunnel)** on your local machine.

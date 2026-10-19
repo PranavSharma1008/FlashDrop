@@ -1369,6 +1369,16 @@ class USBManager:
             return {"ok": False, "error": "USB Wired Internet (Ethernet) feature is currently turned OFF."}
         platform = platform.lower().strip()
         if platform == "android":
+            # Auto-optimize phone settings via ADB (bypass carrier DUN throttle & keep 5G radio active)
+            try:
+                adb = self.find_adb_path()
+                target_serial = serial or (self._cached_android_devices[0]["serial"] if self._cached_android_devices else "")
+                if adb and target_serial:
+                    subprocess.run([adb, "-s", target_serial, "shell", "settings put global tether_dun_required 0"], capture_output=True, timeout=2, check=False)
+                    subprocess.run([adb, "-s", target_serial, "shell", "settings put global mobile_data_always_on 1"], capture_output=True, timeout=2, check=False)
+            except Exception:
+                pass
+
             # 1. First check if TetherKit or native USB NIC is ALREADY active with IP
             status = self.get_tethering_status()
             if status.get("is_tethered"):

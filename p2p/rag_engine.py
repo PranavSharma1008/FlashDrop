@@ -542,13 +542,20 @@ class RAGEngine:
         # If no chunks match
         if not rows:
             if not is_system_q:
-                target_names = ", ".join(f"'{t}'" for t in targets[:4])
-                more_txt = f" and {len(targets) - 4} more" if len(targets) > 4 else ""
-                return {
-                    "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet. Please click 'Index Document' to prepare them for questions.",
-                    "sources": [],
-                    "model": self.chat_model,
-                }
+                if targets:
+                    target_names = ", ".join(f"'{t}'" for t in targets[:4])
+                    more_txt = f" and {len(targets) - 4} more" if len(targets) > 4 else ""
+                    return {
+                        "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet. Please click 'Index Document' to prepare them for questions.",
+                        "sources": [],
+                        "model": self.chat_model,
+                    }
+                else:
+                    return {
+                        "answer": "No documents are currently indexed in FlashDrop AI. Memory has been cleared and no previous task or document data is available. Please select or receive a file and index it to ask questions.",
+                        "sources": [],
+                        "model": self.chat_model,
+                    }
 
             general_prompt = _get_flashdrop_guide()
             try:

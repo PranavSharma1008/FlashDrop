@@ -7,13 +7,14 @@
   <img src="https://img.shields.io/badge/Transfer%20Speed-500--600%2B%20MB%2Fs-brightgreen?style=for-the-badge" alt="Transfer Speed" />
   <img src="https://img.shields.io/badge/Screen%20Mirror-scrcpy%2060%20FPS-purple?style=for-the-badge" alt="Screen Mirroring" />
   <img src="https://img.shields.io/badge/Tethering-Wired%20USB%20Internet-red?style=for-the-badge" alt="Wired USB Internet" />
+  <img src="https://img.shields.io/badge/Remote%20Tunnel-Cloudflare%20HTTPS-yellow?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Cloudflare Tunnel" />
   <img src="https://img.shields.io/badge/AI%20Assistant-Google%20Gemini%20RAG-teal?style=for-the-badge" alt="Gemini RAG" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License" />
 </p>
 
 > **FlashDrop** is an ultra-fast, 100% private, zero-cloud Peer-to-Peer (P2P) file sharing, native 60 FPS Android screen mirroring, and wired mobile internet platform for macOS, Windows, Linux, Android, and iOS.
 >
-> It transmits files at **500–600+ MB/s** over local Wi-Fi or direct USB cable, mirrors and controls Android screens live with full keyboard & mouse control, lets you unlock devices with an on-screen Pattern/PIN pad, and routes unthrottled 5G/4G phone internet directly to Mac via USB with ultra-low ping (4–15ms) even when Mac Wi-Fi is powered completely OFF!
+> It transmits files at **500–600+ MB/s** over local Wi-Fi or direct USB cable, mirrors and controls Android screens live with full keyboard & mouse control, lets you unlock devices with an on-screen Pattern/PIN pad, routes unthrottled 5G/4G phone internet directly to Mac via USB, and provides instant **Global Cloudflare Tunnels** (`./cloudfare.sh`) for sharing files across different networks and 5G cellular data!
 
 ---
 
@@ -33,7 +34,7 @@
    - [Step 4: Clone Repository & Create Virtual Environment](#step-4-clone-repository--create-virtual-environment)
    - [Step 5: Install Python Dependencies](#step-5-install-python-dependencies)
    - [Step 6: Configure Environment Variables (.env)](#step-6-configure-environment-variables-env)
-   - [Step 7: Launch FlashDrop](#step-7-launch-flashdrop)
+   - [Step 7: Launch FlashDrop (Local vs. Cloudflare Global)](#step-7-launch-flashdrop)
 4. [📖 Complete User Guide & Workflows](#-complete-user-guide--workflows)
    - [1. Wireless P2P File Sharing (Wi-Fi / LAN)](#1-wireless-p2p-file-sharing-wi-fi--lan)
    - [2. Received Files Management](#2-received-files-management)
@@ -46,7 +47,8 @@
    - [4. Direct USB Cable Transfers & Remote Phone File Browser](#4-direct-usb-cable-transfers--remote-phone-file-browser)
    - [5. Wired Phone Internet (USB Tethering on macOS)](#5-wired-phone-internet-usb-tethering-on-macos)
    - [6. FlashDrop AI (Chat with Received Files / RAG)](#6-flashdrop-ai-chat-with-received-files--rag)
-   - [7. Web UI Keyboard Shortcuts](#7-web-ui-keyboard-shortcuts)
+   - [7. Remote Global Access via Cloudflare Tunnel (Different Networks)](#7-remote-global-access-via-cloudflare-tunnel-different-networks)
+   - [8. Web UI Keyboard Shortcuts](#8-web-ui-keyboard-shortcuts)
 5. [📂 Project Files & Directory Structure](#-project-files--directory-structure)
 6. [🏗️ System Architecture & Data Flow](#️-system-architecture--data-flow)
 7. [⚡ Performance Benchmarks](#-performance-benchmarks)
@@ -60,6 +62,7 @@
 | Feature | Description |
 | :--- | :--- |
 | 🚀 **High-Speed P2P Transfers** | Direct socket-to-socket transfers over TCP (`port 9009`) reaching **500–600+ MB/s** with 16MB chunk streaming. |
+| 🌐 **Remote Global Access (Cloudflare Tunnel)** | Instant public HTTPS link via `./cloudfare.sh` so anyone can connect across cellular data (5G/4G) or different networks with 0 router configuration. |
 | 📱 **60 FPS Screen Mirroring** | Ultra-low latency (~15ms) screen casting and full mouse & keyboard control via native `scrcpy`. Works in both **Wired USB** and **Wireless Wi-Fi** modes. |
 | 🕶️ **Stealth Screen-Off Mirroring** | Use and control your Android phone directly on Mac while the physical phone screen stays completely black, motionless, and cold on your desk. |
 | 🔓 **On-Screen Pattern & PIN Unlock** | Interactive 3×3 pattern drawing pad and numeric PIN view to unlock phones directly from Mac, overcoming Android's `FLAG_SECURE` black screen. |
@@ -257,19 +260,21 @@ echo "GEMINI_API_KEY=your_gemini_api_key_here" > .env
 
 ### Step 7: Launch FlashDrop
 
-Start the application:
+Choose the launch mode based on your network scenario:
+
+#### Option 1: Local Network / Hotspot Mode (Same Wi-Fi)
+Best when your phone and Mac are connected to the same Wi-Fi router or phone mobile hotspot:
 
 ```bash
-# Method A: Standard Python launch
-python app.py
-
-# Method B: Automated macOS launcher (handles process cleanup & port management)
+# Automated macOS launcher (handles process cleanup, AirPlay port detection & proxy reset)
 chmod +x flashdrop.sh
 ./flashdrop.sh
+
+# Or standard Python launch:
+python app.py
 ```
 
-Upon launching, FlashDrop automatically discovers your local IP and binds to open ports:
-
+Upon launching, FlashDrop discovers your local IP and binds to open ports:
 ```text
 ================================================================================
 ⚡ FlashDrop - Ultra High Speed Local P2P File Sharing
@@ -279,11 +284,42 @@ Upon launching, FlashDrop automatically discovers your local IP and binds to ope
   Storage:        data/inbox & data/outbox
 ================================================================================
 ```
-
-Open your browser and navigate to: **`http://localhost:5001`** (or **`http://localhost:5000`**).
+Open **`http://localhost:5001`** (or scan the on-screen QR code from your phone).
 
 > [!TIP]
-> **AirPlay Port Auto-Detection**: macOS Monterey and newer use port `5000` for AirPlay Receiver. FlashDrop detects this automatically and safely binds to port `5001` with zero manual intervention required.
+> **AirPlay Port Auto-Detection**: macOS Monterey and newer reserve port `5000` for AirPlay Receiver. FlashDrop detects this automatically and safely binds to port `5001` with zero manual intervention required.
+
+---
+
+#### Option 2: Global Internet Mode via Cloudflare Tunnel (Different Networks / 5G)
+Best when your phone is on **5G/4G Cellular Data** while your Mac is on Wi-Fi, or you want to share with friends over the public internet:
+
+```bash
+# 1. Install cloudflared (one-time setup via Homebrew)
+brew install cloudflared
+
+# 2. Run the automated tunnel script:
+chmod +x cloudfare.sh
+./cloudfare.sh
+```
+
+The script automatically starts FlashDrop and provides a secure, live public HTTPS link:
+```text
++--------------------------------------------------------------------------------------------+
+|  Your quick Tunnel has been created! Visit it at:                                          |
+|  https://xxxx-xxxx-xxxx.trycloudflare.com                                                  |
++--------------------------------------------------------------------------------------------+
+```
+Anyone in the world can open that URL in Chrome or Safari on mobile/desktop with trusted HTTPS and zero router configuration!
+
+---
+
+#### Option 3: Production Cloud Hosting (Render / Railway)
+To deploy FlashDrop 24/7 on a cloud platform:
+- FlashDrop includes production [Procfile](file:///Users/pranavsharma/Documents/Projects%20/Done/FlashDrop-main/Procfile) and [render.yaml](file:///Users/pranavsharma/Documents/Projects%20/Done/FlashDrop-main/render.yaml) configurations.
+- Run command: `gunicorn -w 1 -b 0.0.0.0:$PORT app:app`.
+- Set `GEMINI_API_KEY` in your cloud platform's Environment Variables.
+- See the complete [DEPLOYMENT_GUIDE.md](file:///Users/pranavsharma/Documents/Projects%20/Done/FlashDrop-main/DEPLOYMENT_GUIDE.md) for full cloud hosting setup.
 
 ---
 
@@ -392,7 +428,30 @@ Android's `FLAG_SECURE` censors password and pattern screens on remote displays:
 
 ---
 
-### 7. Web UI Keyboard Shortcuts
+### 7. Remote Global Access via Cloudflare Tunnel (Different Networks)
+
+FlashDrop comes with an automated Cloudflare Tunnel launcher ([cloudfare.sh](file:///Users/pranavsharma/Documents/Projects%20/Done/FlashDrop-main/cloudfare.sh)) that makes your local FlashDrop dashboard accessible across the internet:
+
+1. **When to Use**:
+   - Your phone is on **5G Cellular Data** while your Mac is on Wi-Fi.
+   - You want to access files on your Mac while away from home.
+   - You want to share with a friend or colleague who is on a completely different network.
+2. **How to Launch**:
+   ```bash
+   ./cloudfare.sh
+   ```
+3. **What It Does**:
+   - Checks if FlashDrop is already running on port 5001 (auto-starts it in the background if needed).
+   - Generates an encrypted tunnel through Cloudflare edge servers.
+   - Outputs a secure public HTTPS URL (e.g., `https://your-name.trycloudflare.com`).
+4. **Zero Configuration**:
+   - No router port-forwarding required.
+   - Genuine trusted SSL certificate (eliminates browser `400 Bad Request` SSL errors).
+   - Keeps your phone physically connected to Mac so all USB & Screen Mirroring features still work!
+
+---
+
+### 8. Web UI Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -410,11 +469,16 @@ Android's `FLAG_SECURE` censors password and pattern screens on remote displays:
 ```text
 FlashDrop/
 ├── app.py                     # Main Flask web application, REST API endpoints, Web UI routes
-├── requirements.txt           # Python package dependencies
-├── flashdrop.sh               # Self-healing macOS launch script with process cleanup & proxy reset
+├── requirements.txt           # Python package dependencies (Flask, Gunicorn, Gemini, etc.)
+├── flashdrop.sh               # Local macOS launcher with process cleanup & proxy reset
+├── cloudfare.sh               # One-click Cloudflare Tunnel + FlashDrop public HTTPS launcher
+├── cloudflare.sh              # Cloudflare Tunnel launcher script
+├── Procfile                   # Cloud production process runner (Gunicorn single-worker)
+├── render.yaml                # Render cloud deployment blueprint
+├── DEPLOYMENT_GUIDE.md        # Comprehensive cloud & VPS deployment guide
 ├── .env                       # Environment secrets (GEMINI_API_KEY)
 ├── p2p/                       # Core P2P, Hardware & AI modules
-│   ├── config.py              # Port configurations, storage directories, system constants
+│   ├── config.py              # Dynamic PORT, storage directories, system constants
 │   ├── usb_manager.py         # ADB manager, scrcpy mirroring launcher, TetherKit driver integration
 │   ├── transfer_manager.py    # High-speed TCP socket streaming engine (16MB chunks)
 │   ├── tcp_server.py          # Background binary TCP server socket (:9009)
@@ -539,6 +603,21 @@ FlashDrop uses a sequential single-socket architecture with enlarged 8MB OS sock
 - All files sent to your machine land in `data/inbox`.
 - Staged outgoing files reside in `data/outbox`.
 - You can change or view these folders at any time directly in the web dashboard or Finder.
+
+### Q8: Why does the terminal show `code 400, message Bad request syntax ('\x16\x03\x01...')`?
+- `\x16\x03\x01` is the binary signature of a **TLS/HTTPS Handshake**.
+- This error occurs when a browser tries to connect with `https://` to FlashDrop's local plain `http://` server on port `5001`.
+- **Fix 1**: Make sure you type **`http://`** in your browser (`http://127.0.0.1:5001`), NOT `https://`.
+- **Fix 2**: Or run `./cloudfare.sh` — Cloudflare provides a genuine, trusted SSL certificate so you can use `https://` without any bad request errors!
+
+### Q9: Why is "USB Tethering" grayed out / disabled on my mobile phone when connected to Mac?
+- Unlike Windows and Linux, **macOS does not have native RNDIS drivers**. When Android detects that macOS doesn't advertise an RNDIS host, Android automatically disables/greys out the toggle switch in Settings.
+- **Solution 1 (Zero-Driver ADB Bridge)**: FlashDrop includes a built-in ADB proxy bridge (`FlashDropProxy`). You **do not need to turn on the phone's native switch**! Just enable USB Debugging, click **Connect** in FlashDrop, and ignore the phone's grayed-out settings screen.
+- **Solution 2 (Native Switch)**: In your phone's **Developer Options**, set **Default USB configuration** to **"USB tethering"**, or pull down your notification drawer, tap **"Charging this device via USB"**, and select **"USB Tethering"** directly.
+
+### Q10: When should I use `./flashdrop.sh` vs `./cloudfare.sh`?
+- **Use `./flashdrop.sh`** when your Mac and phone are connected to the **same Wi-Fi router or phone mobile hotspot**. Transfers happen locally at gigabit wire speed and consume zero cellular data.
+- **Use `./cloudfare.sh`** when your phone is on **5G Cellular Data** while your Mac is on Wi-Fi, when you are in different locations, or when sharing with friends over the internet.
 
 ---
 

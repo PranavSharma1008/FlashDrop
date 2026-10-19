@@ -43,6 +43,7 @@ class USBManager:
         self._auto_connect_lock = threading.Lock()
         self._disconnect_grace_count: int = 0
         self._feature_enabled: bool = True
+        self._manually_disconnected: bool = False
         self._android_transfers: Dict[str, Dict[str, Any]] = {}
         self._android_transfers_lock = threading.Lock()
 
@@ -266,6 +267,7 @@ class USBManager:
                 "transfer": {
                     "transfer_id": t["transfer_id"],
                     "status": t["status"],
+                    "type": t.get("type", "push"),
                     "total_files": t["total_files"],
                     "transferred_count": t["transferred_count"],
                     "failed_count": t["failed_count"],
@@ -292,6 +294,7 @@ class USBManager:
             proc = t.get("_proc")
             serial = t.get("serial", "")
             dest_path = t.get("_dest_path", "")
+            is_pull = t.get("type") == "pull"
             if proc:
                 try:
                     proc.terminate()
@@ -299,13 +302,21 @@ class USBManager:
                     pass
             t["status"] = "cancelled"
 
-        if serial and dest_path:
-            adb = self.find_adb_path()
-            if adb:
+        if dest_path:
+            if is_pull:
                 try:
-                    subprocess.run([adb, "-s", serial, "shell", f"rm -f '{dest_path}'"], capture_output=True, timeout=5, check=False)
+                    p = Path(dest_path)
+                    if p.exists():
+                        p.unlink(missing_ok=True)
                 except Exception:
                     pass
+            elif serial:
+                adb = self.find_adb_path()
+                if adb:
+                    try:
+                        subprocess.run([adb, "-s", serial, "shell", f"rm -f '{dest_path}'"], capture_output=True, timeout=5, check=False)
+                    except Exception:
+                        pass
         return True
 
     def _run_android_transfer(
@@ -481,6 +492,225 @@ class USBManager:
                 else:
                     t["status"] = "failed"
                     t["error"] = t["failed"][0]["error"] if t["failed"] else "Transfer failed"
+
+    def start_android_pull_transfer(
+        self,
+        serial: str,
+        remote_items: List[Any],
+        destination_dir: Path,
+    ) -> str:
+        """Starts an asynchronous USB file transfer job pulling files from Android to Mac with live byte tracking."""
+        transfer_id = f"usb_pull_{int(time.time())}_{os.urandom(3).hex()}"
+        destination_dir.mkdir(parents=True, exist_ok=True)
+
+        adb = self.find_adb_path()
+        items_normalized = []
+        total_bytes = 0
+
+        for item in remote_items:
+            if isinstance(item, dict):
+                rpath = str(item.get("path") or "")
+                rname = str(item.get("name") or os.path.basename(rpath))
+                rsize = int(item.get("size") or 0)
+            else:
+                rpath = str(item).strip()
+                rname = os.path.basename(rpath)
+                rsize = 0
+
+            # If size wasn't provided, attempt fast stat on device
+            if rsize <= 0 and adb and serial and rpath:
+                try:
+                    res = subprocess.run(
+                        [adb, "-s", serial, "shell", f"stat -c %s '{rpath}' 2>/dev/null || ls -nl '{rpath}'"],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                        check=False,
+                    )
+                    out = res.stdout.strip()
+                    m = re.search(r"(\d+)", out)
+                    if m:
+                        rsize = int(m.group(1))
+                except Exception:
+                    rsize = 0
+
+            total_bytes += rsize
+            items_normalized.append({
+                "path": rpath,
+                "name": rname,
+                "size": rsize,
+            })
+
+        t_state = {
+            "transfer_id": transfer_id,
+            "serial": serial,
+            "type": "pull",
+            "target_dir": str(destination_dir),
+            "status": "running",
+            "total_files": len(items_normalized),
+            "transferred_count": 0,
+            "failed_count": 0,
+            "current_file_index": 1,
+            "current_file_name": items_normalized[0]["name"] if items_normalized else "",
+            "bytes_transferred": 0,
+            "total_bytes": total_bytes,
+            "speed_mbps": 0.0,
+            "eta_seconds": 0,
+            "pct": 0.0,
+            "transferred": [],
+            "failed": [],
+            "error": None,
+            "cancelled": False,
+            "start_time": time.time(),
+            "_proc": None,
+            "_dest_path": "",
+        }
+
+        with self._android_transfers_lock:
+            self._android_transfers[transfer_id] = t_state
+
+        thread = threading.Thread(
+            target=self._run_android_pull_transfer,
+            args=(transfer_id, serial, items_normalized, destination_dir, total_bytes),
+            daemon=True,
+        )
+        thread.start()
+        return transfer_id
+
+    def _run_android_pull_transfer(
+        self,
+        transfer_id: str,
+        serial: str,
+        items: List[Dict[str, Any]],
+        destination_dir: Path,
+        total_bytes: int,
+    ):
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        adb = self.find_adb_path()
+        if not adb:
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["status"] = "failed"
+                    t["error"] = "ADB is not available on this system."
+            return
+
+        start_time = time.time()
+        prev_completed_bytes = 0
+
+        for idx, item in enumerate(items):
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if not t or t.get("cancelled"):
+                    return
+                t["current_file_index"] = idx + 1
+                t["current_file_name"] = item["name"]
+
+            remote_path = item["path"]
+            fname = item["name"]
+            expected_fsize = item.get("size", 0)
+            local_target = destination_dir / fname
+
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["_dest_path"] = str(local_target)
+
+            try:
+                proc = subprocess.Popen(
+                    [adb, "-s", serial, "pull", remote_path, str(local_target)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                with self._android_transfers_lock:
+                    t = self._android_transfers.get(transfer_id)
+                    if t:
+                        t["_proc"] = proc
+
+                # Monitor live bytes written to Mac local_target while adb pull is transferring
+                file_start_time = time.time()
+                last_poll_time = 0.0
+                while proc.poll() is None:
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if not t or t.get("cancelled"):
+                            try:
+                                proc.terminate()
+                                if local_target.exists():
+                                    local_target.unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                            return
+
+                    now = time.time()
+                    if now - last_poll_time >= 0.25:
+                        last_poll_time = now
+                        try:
+                            current_file_bytes = local_target.stat().st_size if local_target.exists() else 0
+                            bytes_now = prev_completed_bytes + current_file_bytes
+                            file_elapsed = max(now - file_start_time, 0.05)
+                            speed_bps = current_file_bytes / file_elapsed
+                            speed_mb = speed_bps / (1024 * 1024)
+                            rem_bytes = max(total_bytes - bytes_now, 0)
+                            eta = int(rem_bytes / speed_bps) if speed_bps > 0 else 0
+                            pct = min(99.0, (bytes_now / max(total_bytes, 1)) * 100.0) if total_bytes > 0 else 50.0
+
+                            with self._android_transfers_lock:
+                                t = self._android_transfers.get(transfer_id)
+                                if t:
+                                    t["bytes_transferred"] = bytes_now
+                                    t["speed_mbps"] = round(speed_mb, 1)
+                                    t["eta_seconds"] = eta
+                                    t["pct"] = round(pct, 1)
+                        except Exception:
+                            pass
+                    time.sleep(0.2)
+
+                stdout, stderr = proc.communicate()
+                if proc.returncode == 0 and local_target.exists():
+                    final_size = local_target.stat().st_size if local_target.is_file() else expected_fsize
+                    prev_completed_bytes += final_size
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if t:
+                            t["transferred_count"] += 1
+                            t["bytes_transferred"] = prev_completed_bytes
+                            t["transferred"].append({
+                                "name": fname,
+                                "stored_path": str(local_target),
+                                "size": final_size,
+                                "remote_path": remote_path,
+                            })
+                else:
+                    err_msg = stderr.strip() or stdout.strip() or "Pull failed"
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if t:
+                            t["failed_count"] += 1
+                            t["failed"].append({"file": fname, "error": err_msg})
+            except Exception as e:
+                with self._android_transfers_lock:
+                    t = self._android_transfers.get(transfer_id)
+                    if t:
+                        t["failed_count"] += 1
+                        t["failed"].append({"file": fname, "error": str(e)})
+
+        # Finalize pull transfer state
+        elapsed = max(time.time() - start_time, 0.001)
+        speed_mbps = (prev_completed_bytes / (1024 * 1024)) / elapsed
+        with self._android_transfers_lock:
+            t = self._android_transfers.get(transfer_id)
+            if t and not t.get("cancelled"):
+                failed_count = t.get("failed_count", 0)
+                transferred_count = t.get("transferred_count", 0)
+                if failed_count == 0 or transferred_count > 0:
+                    t["status"] = "completed"
+                else:
+                    t["status"] = "failed"
+                t["speed_mbps"] = round(speed_mbps, 1)
+                t["pct"] = 100.0
+                t["bytes_transferred"] = prev_completed_bytes
 
     def send_files_to_android(
         self,
@@ -1100,6 +1330,7 @@ class USBManager:
 
     def start_android_usb_internet_bridge(self, serial: str = "") -> Dict[str, Any]:
         """Deploys and starts the wired USB internet proxy bridge to Android."""
+        self._manually_disconnected = False
         adb = self.find_adb_path()
         if not adb:
             return {"ok": False, "error": "ADB is not available on this system."}
@@ -1256,6 +1487,15 @@ class USBManager:
 
     def disconnect_usb_internet(self) -> Dict[str, Any]:
         """Disables the USB internet bridge and restores normal macOS network settings."""
+        self._manually_disconnected = True
+        self._auto_connect_enabled = False
+        self._tunnel_active = False
+        target_serial = self._tunnel_serial or self._tether_requested_serial
+        self._tunnel_serial = ""
+        self._active_tethers.clear()
+        self._tether_requested_serial = ""
+        self._last_auto_connected_serial = ""
+
         # 1. Disable macOS system proxies
         self.disable_macos_proxies()
 
@@ -1268,20 +1508,29 @@ class USBManager:
         except Exception:
             pass
 
-        # 3. Remove ADB forward
+        # 3. Remove ADB forward & open tether settings on phone
         adb = self.find_adb_path()
-        if adb and self._tunnel_serial:
-            try:
-                subprocess.run([adb, "-s", self._tunnel_serial, "forward", "--remove", f"tcp:{port}"], capture_output=True, timeout=2, check=False)
-            except Exception:
-                pass
+        if adb:
+            if target_serial:
+                try:
+                    subprocess.run([adb, "-s", target_serial, "forward", "--remove", f"tcp:{port}"], capture_output=True, timeout=2, check=False)
+                except Exception:
+                    pass
+            devs = self.get_android_devices()
+            phone_serial = target_serial or (devs[0]["serial"] if devs else "")
+            if phone_serial:
+                try:
+                    # Open tether settings so user can easily toggle USB Tethering off on phone
+                    subprocess.run([adb, "-s", phone_serial, "shell", "am", "start", "-a", "android.settings.TETHER_SETTINGS", "-f", "0x10000000"], capture_output=True, timeout=2, check=False)
+                except Exception:
+                    pass
 
-        self._tunnel_active = False
-        self._tunnel_serial = ""
-        self._active_tethers.clear()
-        self._tether_requested_serial = ""
-        self._last_auto_connected_serial = ""
-        self._auto_connect_enabled = False
+        # 4. Stop TetherKit app if running
+        try:
+            subprocess.run(["osascript", "-e", 'tell application "TetherKit" to quit'], capture_output=True, timeout=1.5, check=False)
+            subprocess.run(["pkill", "-f", "TetherKit"], capture_output=True, timeout=1.5, check=False)
+        except Exception:
+            pass
 
         return {
             "ok": True,
@@ -1356,6 +1605,8 @@ class USBManager:
         self._feature_enabled = bool(enabled)
         if not self._feature_enabled:
             self.disconnect_usb_internet()
+        else:
+            self._manually_disconnected = False
         return self._feature_enabled
 
     def get_auto_connect(self) -> bool:
@@ -1369,6 +1620,7 @@ class USBManager:
 
     def request_usb_tethering(self, serial: str = "", platform: str = "android") -> Dict[str, Any]:
         """Sends a connection request to initiate wired USB internet sharing on Android or iPhone."""
+        self._manually_disconnected = False
         if not self._feature_enabled:
             return {"ok": False, "error": "USB Wired Internet (Ethernet) feature is currently turned OFF."}
         platform = platform.lower().strip()
@@ -1571,30 +1823,35 @@ class USBManager:
             all_devs = android_devs + ios_devs
             primary_dev = all_devs[0] if all_devs else None
 
+            # Reset manual disconnect if physical USB wire was unplugged
+            if not all_devs:
+                self._manually_disconnected = False
+
             tethered_candidates = []
             is_tethered = False
             active_info = None
 
             # Check A: iPhone USB network (172.20.10.x subnet)
-            ios_net = self.get_ios_usb_network_interfaces()
-            for iname in ios_net:
-                if iname.get("is_iphone_hotspot") and iname.get("mac_ip"):
-                    active_info = {
-                        "interface": iname.get("interface"),
-                        "name": "Apple iPhone USB Hotspot",
-                        "ip": iname.get("mac_ip"),
-                        "all_ips": [iname.get("mac_ip")],
-                        "gateway": "172.20.10.1",
-                        "status": "active",
-                        "is_primary_internet": True,
-                        "mode": "ios_hotspot",
-                    }
-                    tethered_candidates.append(active_info)
-                    is_tethered = True
-                    break
+            if not self._manually_disconnected:
+                ios_net = self.get_ios_usb_network_interfaces()
+                for iname in ios_net:
+                    if iname.get("is_iphone_hotspot") and iname.get("mac_ip"):
+                        active_info = {
+                            "interface": iname.get("interface"),
+                            "name": "Apple iPhone USB Hotspot",
+                            "ip": iname.get("mac_ip"),
+                            "all_ips": [iname.get("mac_ip")],
+                            "gateway": "172.20.10.1",
+                            "status": "active",
+                            "is_primary_internet": True,
+                            "mode": "ios_hotspot",
+                        }
+                        tethered_candidates.append(active_info)
+                        is_tethered = True
+                        break
 
             # Check B: Native Wired USB Network Adapter (CDC-NCM / ECM / Ethernet / TetherKit)
-            if not is_tethered:
+            if not is_tethered and not self._manually_disconnected:
                 for iface, data in ifaces.items():
                     if iface in ("lo0", "en0", "awdl0", "llw0", "anpi0", "anpi1", "bridge0") or iface.startswith("utun"):
                         continue
@@ -1643,7 +1900,7 @@ class USBManager:
                         break
 
             # Check C: Android USB Internet Bridge Proxy (high-speed USB ADB bridge)
-            if not is_tethered and android_devs:
+            if not is_tethered and not self._manually_disconnected and android_devs:
                 proxy_alive = self.check_proxy_daemon_alive(self.PROXY_PORT, timeout=1.5)
                 proxy_enabled = self.is_macos_proxy_enabled(self.PROXY_PORT)
 
@@ -1723,6 +1980,7 @@ class USBManager:
                 "auto_connect": self._auto_connect_enabled,
                 "auto_connected": bool(self._last_auto_connected_serial and self._tunnel_active),
                 "feature_enabled": self._feature_enabled,
+                "manually_disconnected": self._manually_disconnected,
             }
         except Exception as e:
             logger.error("get_tethering_status error: %s", e)

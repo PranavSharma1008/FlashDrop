@@ -262,14 +262,26 @@ echo "GEMINI_API_KEY=your_gemini_api_key_here" > .env
 
 Choose the launch mode based on your network scenario:
 
-#### Option 1: Local Network / Hotspot Mode (Same Wi-Fi)
-Best when your phone and Mac are connected to the same Wi-Fi router or phone mobile hotspot:
+#### Option 1: Local Network / Hotspot Mode (Same Wi-Fi or USB Cable)
+Best when your phone and Mac are connected via USB cable, the same Wi-Fi router, or phone mobile hotspot:
 
 ```bash
-# Automated macOS launcher (handles process cleanup, AirPlay port detection & proxy reset)
-chmod +x flashdrop.sh
-./flashdrop.sh
+# Automated macOS launcher with 5G speed boost & carrier throttle bypass:
+chmod +x flashdrop.sh flashdrop
+./flashdrop
+# (or: ./flashdrop.sh)
+```
 
+> [!NOTE]
+> **Automatic 5G Network Booster & Hotspot Throttle Bypass**:
+> When you run `./flashdrop` (or `./flashdrop.sh`), it automatically runs [`optimize_network.sh`](file:///Users/pranavsharma/Documents/Projects%20/Done/FlashDrop-main/optimize_network.sh) and prompts for your macOS admin password:
+> - **TTL = 65 Bypass**: Outgoing packets decrement to TTL 64 at the phone, making tethered data appear as native mobile traffic to bypass Jio/Airtel carrier hotspot throttling.
+> - **16MB TCP Windows**: Maximizes macOS kernel socket windows (`kern.ipc.maxsockbuf`, `net.inet.tcp.autorcvbufmax`).
+> - **MTU 1400 Alignment**: Prevents packet fragmentation on cellular interfaces (`feth0`).
+> - **Android 5G Modem Tuning**: Configures 8MB TCP modem buffers directly via ADB.
+> - Once the password is typed, both network optimization and the FlashDrop server start up automatically!
+
+```bash
 # Or standard Python launch:
 python app.py
 ```

@@ -2,6 +2,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -12,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -416,6 +418,58 @@ def transfer_outbox_to_inbox():
     return jsonify({"ok": True, "transferred": transferred, "inbox": transfer_manager.list_inbox()})
 
 
+@app.post("/api/generate-test-file")
+def generate_test_file():
+    """Generates a dummy 10GB (or custom size) test file directly into Outbox or Inbox for benchmarking."""
+    data = request.get_json(silent=True) or {}
+    try:
+        size_gb = float(data.get("size_gb", 10))
+    except (ValueError, TypeError):
+        size_gb = 10.0
+    target = data.get("target", "inbox")
+
+    filename = f"{int(size_gb)}GB_speed_test.bin"
+    file_bytes = int(size_gb * 1024 * 1024 * 1024)
+
+    if target == "outbox":
+        file_id = str(uuid.uuid4())
+        dest_path = TMP_DIR / f"{file_id}_{filename}"
+        with dest_path.open("wb") as f:
+            f.truncate(file_bytes)
+        file_info = {
+            "file_id": file_id,
+            "name": filename,
+            "stored_path": str(dest_path),
+            "size": dest_path.stat().st_size,
+            "created_at": time.time(),
+            "status": "ready",
+        }
+        with transfer_manager._lock:
+            transfer_manager.uploaded_files[file_id] = file_info
+        return jsonify({
+            "ok": True,
+            "file": file_info,
+            "outbox": transfer_manager.list_outbox(),
+            "message": f"Generated {size_gb}GB test file in Outbox!",
+        })
+    else:
+        dest_path = INBOX_DIR / filename
+        with dest_path.open("wb") as f:
+            f.truncate(file_bytes)
+        info = transfer_manager.register_imported_file(
+            filename=dest_path.name,
+            stored_path=dest_path,
+            size=dest_path.stat().st_size,
+            source_device="Benchmark Generator",
+        )
+        return jsonify({
+            "ok": True,
+            "file": info,
+            "inbox": transfer_manager.list_inbox(),
+            "message": f"Generated {size_gb}GB test file in Inbox!",
+        })
+
+
 
 
 @app.get("/api/outbox")
@@ -792,6 +846,23 @@ def usb_android_transfer_status():
     if not transfer_id:
         return jsonify({"ok": False, "error": "Transfer ID is required."}), 400
     res = usb_manager.get_android_transfer_progress(transfer_id)
+    if res.get("ok"):
+        t = res.get("transfer", {})
+        if t.get("type") == "pull":
+            # Auto-register newly pulled items into inbox
+            for item in t.get("transferred", []):
+                if not item.get("_registered"):
+                    try:
+                        p = Path(item["stored_path"])
+                        transfer_manager.register_imported_file(
+                            filename=item["name"],
+                            stored_path=p,
+                            size=item["size"],
+                            source_device=f"Android USB ({t.get('serial', '')})",
+                        )
+                        item["_registered"] = True
+                    except Exception:
+                        pass
     return jsonify(res)
 
 
@@ -820,7 +891,7 @@ def usb_android_list_files():
 
 @app.post("/api/usb/android/pull")
 def usb_android_pull_files():
-    """Pulls files from the Android device into Mac's Inbox via USB."""
+    """Starts pulling files from the Android device into Mac's Inbox asynchronously via USB with live progress."""
     data = request.get_json(force=True) or {}
     serial = str(data.get("serial", "")).strip()
     remote_paths = data.get("remote_paths", [])
@@ -831,25 +902,11 @@ def usb_android_pull_files():
     if not remote_paths:
         return jsonify({"ok": False, "error": "No remote files selected to pull."}), 400
 
-    res = usb_manager.pull_files_from_android(serial, remote_paths, INBOX_DIR)
-
-    # Register each pulled file in transfer_manager so it appears in Inbox
-    for item in res.get("pulled", []):
-        try:
-            p = Path(item["stored_path"])
-            transfer_manager.register_imported_file(
-                filename=item["name"],
-                stored_path=p,
-                size=item["size"],
-                source_device=f"Android USB ({serial})",
-            )
-        except Exception:
-            pass
-
+    transfer_id = usb_manager.start_android_pull_transfer(serial, remote_paths, INBOX_DIR)
     return jsonify({
-        "ok": res.get("ok", False),
-        "result": res,
-        "inbox": transfer_manager.list_inbox(),
+        "ok": True,
+        "transfer_id": transfer_id,
+        "message": f"Started pulling {len(remote_paths)} file(s).",
     })
 
 

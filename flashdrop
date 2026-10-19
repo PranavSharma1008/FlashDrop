@@ -103,6 +103,24 @@ trap cleanup EXIT HUP INT TERM QUIT ABRT
 export FLASHDROP_PARENT_PID=$$
 export FLASHDROP_TERMINAL=1
 
+# ------------------------------------------------------------------------------
+# 5G High-Speed Booster & Carrier Throttle Bypass (TTL 65)
+# ------------------------------------------------------------------------------
+if [ -f "./optimize_network.sh" ]; then
+    echo ""
+    echo "=================================================================="
+    echo "⚡ FlashDrop High-Speed Network Booster"
+    echo "   Setting TTL=65 (bypasses carrier hotspot throttle) & 5G buffers."
+    echo "   Please enter your macOS admin password if prompted below:"
+    echo "=================================================================="
+    if sudo ./optimize_network.sh; then
+        echo "✅ Network optimization applied successfully!"
+    else
+        echo "⚠️  Network optimization skipped or sudo failed. Continuing with FlashDrop..."
+    fi
+    echo ""
+fi
+
 # Start FlashDrop in the background and wait on PID
 "$PYTHON_BIN" app.py &
 PY_PID=$!

@@ -1120,6 +1120,28 @@ async function deleteAllOutbox() {
   }
 }
 
+async function handleGenerateTestFile() {
+  const btn = byId("generateTestFileBtn");
+  if (btn) setButtonLoading(btn, true);
+  try {
+    const res = await fetchJSON("/api/generate-test-file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ size_gb: 10, target: "outbox" }),
+    });
+    if (res && res.ok) {
+      Toast.success("🧪 10GB test file added to Outbox! Ready to send or test download.");
+      await refreshOutbox();
+    } else {
+      Toast.error("Failed to generate test file.");
+    }
+  } catch (e) {
+    Toast.error("Error: " + e.message);
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+  }
+}
+
 function toggleSelectAllOutbox() {
   if (state.selected.size < state.outbox.length) {
     state.outbox.forEach((file) => state.selected.add(file.file_id));
@@ -3269,117 +3291,121 @@ async function pullSelectedAndroidFiles() {
   if (topProgressPct) topProgressPct.classList.remove("hidden");
   if (topFilesCompleted) topFilesCompleted.textContent = `0 / ${totalCount}`;
 
-  state.cancelAndroidPull = false;
+  let transferId = null;
+  try {
+    const res = await fetchJSON("/api/usb/android/pull", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        serial: dev.serial,
+        remote_paths: remotePaths,
+      }),
+    });
+
+    if (!res || !res.ok || !res.transfer_id) {
+      Toast.error(res?.error || "Could not start USB file import.");
+      if (btn) setButtonLoading(btn, false);
+      if (progressBox) progressBox.classList.add("hidden");
+      return;
+    }
+    transferId = res.transfer_id;
+  } catch (err) {
+    Toast.error("Failed starting import: " + err.message);
+    if (btn) setButtonLoading(btn, false);
+    if (progressBox) progressBox.classList.add("hidden");
+    return;
+  }
+
   if (cancelBtn) {
-    cancelBtn.onclick = () => {
-      state.cancelAndroidPull = true;
-      Toast.info("Stopping import after current file...");
+    cancelBtn.onclick = async () => {
       cancelBtn.disabled = true;
       cancelBtn.textContent = "Stopping...";
+      Toast.info("Canceling import...");
+      await fetchJSON("/api/usb/android/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transfer_id: transferId }),
+      }).catch(() => {});
     };
     cancelBtn.disabled = false;
     cancelBtn.textContent = "⏹️ Stop";
   }
 
-  let completedCount = 0;
-  let totalBytes = 0;
-  const startTime = Date.now();
+  let isRunning = true;
+  let finalStatus = "completed";
+  let finalCompleted = 0;
 
-  for (let i = 0; i < totalCount; i++) {
-    if (state.cancelAndroidPull) {
-      Toast.info(`Import stopped. Successfully imported ${completedCount} file(s).`);
-      break;
-    }
-
-    const fileStartTime = Date.now();
-    const currentPath = remotePaths[i];
-    const fileName = currentPath.split("/").pop() || currentPath;
-    const remainingCount = totalCount - completedCount;
-    const pct = Math.round((completedCount / totalCount) * 100);
-
-    // Update Live Progress in Modal HUD
-    if (statusEl) statusEl.textContent = `(${i + 1}/${totalCount}) ${fileName}`;
-    if (remainingCountEl) remainingCountEl.textContent = String(remainingCount);
-    if (percentEl) percentEl.textContent = `${pct}%`;
-    if (barEl) barEl.style.width = `${pct}%`;
-
-    // Update Live Progress in Main Top HUD
-    if (topFileName) topFileName.textContent = `📥 (${i + 1}/${totalCount}) ${fileName}`;
-    if (topBar) topBar.style.width = `${pct}%`;
-    if (topProgressPct) topProgressPct.textContent = `${pct}%`;
-    if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
-
+  while (isRunning) {
+    await new Promise((r) => setTimeout(r, 400));
     try {
-      const res = await fetchJSON("/api/usb/android/pull", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          serial: dev.serial,
-          remote_paths: [currentPath],
-        }),
-      }, 60000);
+      const statusRes = await fetchJSON(`/api/usb/android/transfer-status?id=${encodeURIComponent(transferId)}`);
+      if (!statusRes || !statusRes.ok || !statusRes.transfer) continue;
 
-      if (res.ok && res.result?.pulled?.length > 0) {
-        completedCount++;
-        const pulledItem = res.result.pulled[0];
-        const fileBytes = pulledItem.size || 0;
-        totalBytes += fileBytes;
+      const t = statusRes.transfer;
+      const curIdx = t.current_file_index || 1;
+      const curName = t.current_file_name || "";
+      const pct = Math.min(100, Math.round(t.pct || 0));
+      finalCompleted = t.transferred_count || 0;
+      const remaining = Math.max(0, totalCount - finalCompleted);
+      const speedText = t.speed_mbps ? `⚡ ${t.speed_mbps} MB/s` : `⚡ Transferring...`;
 
-        // Calculate instantaneous speed
-        const fileElapsed = Math.max((Date.now() - fileStartTime) / 1000, 0.05);
-        const instantSpeed = ((fileBytes / (1024 * 1024)) / fileElapsed).toFixed(1);
-        const speedText = `⚡ ${instantSpeed} MB/s`;
+      // Update live stats in the Modal HUD
+      if (statusEl) statusEl.textContent = `(${curIdx}/${totalCount}) ${curName}`;
+      if (speedEl) speedEl.textContent = speedText;
+      if (inboxCountEl) inboxCountEl.textContent = String(finalCompleted);
+      if (remainingCountEl) remainingCountEl.textContent = String(remaining);
+      if (percentEl) percentEl.textContent = `${pct}%`;
+      if (barEl) barEl.style.width = `${pct}%`;
 
-        // Update live stats in the Modal HUD
-        if (speedEl) speedEl.textContent = speedText;
-        if (inboxCountEl) inboxCountEl.textContent = String(completedCount);
-        if (remainingCountEl) remainingCountEl.textContent = String(totalCount - completedCount);
-        const newPct = Math.round((completedCount / totalCount) * 100);
-        if (percentEl) percentEl.textContent = `${newPct}%`;
-        if (barEl) barEl.style.width = `${newPct}%`;
-
-        // Update live stats in Top HUD
-        if (topSpeedBadge) {
-          topSpeedBadge.classList.remove("hidden");
-          topSpeedBadge.textContent = speedText;
-        }
-        if (topBar) topBar.style.width = `${newPct}%`;
-        if (topProgressPct) topProgressPct.textContent = `${newPct}%`;
-        if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
-
-        // One-by-one removal from selection set (instant countdown)
-        state.selectedAndroidRemoteFiles.delete(currentPath);
-        updateAndroidSelectedCount();
-
-        // Mark row visually done in real time
-        markAndroidListItemCompleted(currentPath);
-
-        // Update Mac Inbox in real time so files appear right away in Received Files box
-        if (res.inbox) {
-          state.inboxFiles = res.inbox;
-          renderInbox(state.inboxFiles);
-          const badge = byId("inboxCountBadge");
-          if (badge) badge.textContent = String(state.inboxFiles.length);
-        } else {
-          refreshInbox().catch(() => {});
-        }
+      // Update live stats in Top HUD
+      if (topFileName) topFileName.textContent = `📥 (${curIdx}/${totalCount}) ${curName}`;
+      if (topSpeedBadge) {
+        topSpeedBadge.classList.remove("hidden");
+        topSpeedBadge.textContent = speedText;
       }
-    } catch (err) {
-      console.warn(`Error pulling ${fileName}:`, err);
+      if (topBar) topBar.style.width = `${pct}%`;
+      if (topProgressPct) topProgressPct.textContent = `${pct}%`;
+      if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${totalCount}`;
+
+      // Mark row visually done in real time
+      if (t.transferred && t.transferred.length > 0) {
+        t.transferred.forEach((item) => {
+          if (item.remote_path) {
+            state.selectedAndroidRemoteFiles.delete(item.remote_path);
+            markAndroidListItemCompleted(item.remote_path);
+          }
+        });
+        updateAndroidSelectedCount();
+      }
+
+      if (t.status === "completed" || t.status === "failed" || t.status === "cancelled") {
+        isRunning = false;
+        finalStatus = t.status;
+        if (t.status === "completed") {
+          Toast.success(`🎉 Successfully imported ${finalCompleted} file(s) into Inbox!`);
+          if (statusEl) statusEl.textContent = `✅ All ${finalCompleted} file(s) imported into Inbox!`;
+        } else if (t.status === "cancelled") {
+          Toast.info(`Import stopped. Imported ${finalCompleted} file(s).`);
+          if (statusEl) statusEl.textContent = `Stopped: ${finalCompleted} of ${totalCount} file(s) imported`;
+        } else {
+          Toast.error(t.error || "Import failed.");
+          if (statusEl) statusEl.textContent = `Failed: ${t.error || "Unknown error"}`;
+        }
+        await refreshInbox().catch(() => {});
+      }
+    } catch (pollErr) {
+      console.debug("Pull progress error:", pollErr);
     }
   }
 
   // Update final state
-  if (barEl) barEl.style.width = "100%";
-  if (percentEl) percentEl.textContent = "100%";
-  if (remainingCountEl) remainingCountEl.textContent = "0";
-  if (statusEl) statusEl.textContent = state.cancelAndroidPull
-    ? `Stopped: ${completedCount} of ${totalCount} files imported`
-    : `✅ All ${completedCount} files imported into Inbox!`;
+  if (barEl) barEl.style.width = finalStatus === "completed" ? "100%" : `${barEl.style.width}`;
+  if (percentEl && finalStatus === "completed") percentEl.textContent = "100%";
+  if (remainingCountEl && finalStatus === "completed") remainingCountEl.textContent = "0";
 
-  if (topBar) topBar.style.width = "100%";
-  if (topProgressPct) topProgressPct.textContent = "100%";
-  if (topFilesCompleted) topFilesCompleted.textContent = `${completedCount} / ${totalCount}`;
+  if (topBar && finalStatus === "completed") topBar.style.width = "100%";
+  if (topProgressPct && finalStatus === "completed") topProgressPct.textContent = "100%";
+  if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${totalCount}`;
 
   if (btn) setButtonLoading(btn, false);
   setTimeout(() => {
@@ -3743,6 +3769,14 @@ async function disconnectPhoneInternet() {
       Toast.info("🔌 Mobile internet disconnected. Click 'Reconnect' whenever you want to connect again.");
       state.isTethered = false;
       state.hasBeenTetheredOnce = true;
+      updateTetheringUI({
+        ok: true,
+        is_tethered: false,
+        active_interface: null,
+        all_tethered_interfaces: [],
+        all_devices: state.usbDevices || [],
+        feature_enabled: true,
+      }, false);
       await refreshTetheringAndDevices();
     } else {
       Toast.error(res?.error || "Could not disconnect mobile internet.");
@@ -4552,6 +4586,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const deleteAllOutboxBtn = byId("deleteAllOutbox");
   if (deleteAllOutboxBtn) deleteAllOutboxBtn.addEventListener("click", deleteAllOutbox);
+
+  const generateTestFileBtn = byId("generateTestFileBtn");
+  if (generateTestFileBtn) generateTestFileBtn.addEventListener("click", handleGenerateTestFile);
 
   const selectAllOutboxBtn = byId("selectAllOutbox");
   if (selectAllOutboxBtn) selectAllOutboxBtn.addEventListener("click", toggleSelectAllOutbox);

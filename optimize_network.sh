@@ -48,8 +48,15 @@ killall -HUP mDNSResponder 2>/dev/null || true
 
 # 6. Check Phone Optimization via ADB if available
 echo "⚡ [5/5] Checking connected Android phone optimizations..."
-ADB_BIN=$(which adb 2>/dev/null || echo "/opt/homebrew/bin/adb")
-if [ -x "$ADB_BIN" ]; then
+ADB_BIN=""
+for candidate in "$(which adb 2>/dev/null)" "/opt/homebrew/bin/adb" "/usr/local/bin/adb" "$HOME/Library/Android/sdk/platform-tools/adb" "/Users/${SUDO_USER:-$USER}/Library/Android/sdk/platform-tools/adb"; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    ADB_BIN="$candidate"
+    break
+  fi
+done
+
+if [ -n "$ADB_BIN" ] && [ -x "$ADB_BIN" ]; then
   DEVICE=$($ADB_BIN devices | grep -w "device" | head -n 1 | awk '{print $1}')
   if [ -n "$DEVICE" ]; then
     echo "   -> Optimizing phone ($DEVICE)..."

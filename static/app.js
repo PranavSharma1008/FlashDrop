@@ -3934,6 +3934,27 @@ async function runTetherSpeedTest() {
   }
 }
 
+async function optimizeNetworkSpeed() {
+  const btn = byId("optimizeNetworkBtn");
+  if (btn) setButtonLoading(btn, true);
+  try {
+    const res = await fetchJSON("/api/network/optimize", { method: "POST" }, 8000);
+    if (res && res.ok) {
+      if (res.ttl_65_applied) {
+        Toast.success("🚀 5G Carrier throttle bypassed (TTL 65) & high-speed network buffers active!");
+      } else {
+        Toast.info("⚡ Phone 5G buffers tuned! For full carrier bypass on Mac, run in Terminal: sudo ./optimize_network.sh", 6000);
+      }
+    } else {
+      Toast.error("Network optimization failed.");
+    }
+  } catch (e) {
+    Toast.error("Optimization error: " + e.message);
+  } finally {
+    if (btn) setButtonLoading(btn, false);
+  }
+}
+
 // =============================================================================
 // FlashDrop RAG & AI Chat Controller (Powered by Google Gemini)
 // =============================================================================
@@ -4924,6 +4945,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const runSpeedTestBtn = byId("runSpeedTestBtn");
   if (runSpeedTestBtn) runSpeedTestBtn.addEventListener("click", runTetherSpeedTest);
+
+  const optimizeNetworkBtn = byId("optimizeNetworkBtn");
+  if (optimizeNetworkBtn) optimizeNetworkBtn.addEventListener("click", optimizeNetworkSpeed);
 
   const refreshTetherBtn = byId("refreshTetherBtn");
   if (refreshTetherBtn) refreshTetherBtn.addEventListener("click", () => refreshTetheringAndDevices(true));

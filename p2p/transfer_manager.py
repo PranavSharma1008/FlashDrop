@@ -53,16 +53,16 @@ def _calculate_file_checksum(file_path: Path) -> str:
 
 def _send_chunk_with_retry(conn: socket.socket, chunk_data: bytes, chunk_index: int, max_retries: int = MAX_RETRIES) -> bool:
     """Send a chunk with retry mechanism."""
+    hdr = struct.pack("!II", chunk_index, len(chunk_data))
     for attempt in range(max_retries):
         try:
-            # Send chunk header: index (4 bytes) + length (4 bytes)
-            conn.sendall(struct.pack("!II", chunk_index, len(chunk_data)))
+            conn.sendall(hdr)
             conn.sendall(chunk_data)
             return True
-        except (OSError, ConnectionError) as e:
+        except (OSError, ConnectionError):
             if attempt == max_retries - 1:
                 return False
-            time.sleep(0.1 * (attempt + 1))  # Exponential backoff
+            time.sleep(0.05 * (attempt + 1))
     return False
 
 
@@ -74,10 +74,10 @@ def _recv_chunk_with_retry(conn: socket.socket, max_retries: int = MAX_RETRIES) 
             chunk_index, length = struct.unpack("!II", header)
             chunk = _recv_exact(conn, length)
             return chunk_index, chunk, True
-        except (OSError, ConnectionError) as e:
+        except (OSError, ConnectionError):
             if attempt == max_retries - 1:
                 return -1, b"", False
-            time.sleep(0.1 * (attempt + 1))
+            time.sleep(0.05 * (attempt + 1))
     return -1, b"", False
 
 
@@ -90,6 +90,7 @@ class TransferManager:
         self.receiving_progress = {}  # Track incoming files from peers
         self.receiving_transfers = {}
         self.cancel_flags = {}
+        self._last_inbox_sync = 0.0
         self.settings = {
             "pin": "",
             "auto_delete_outbox": False,
@@ -119,6 +120,10 @@ class TransferManager:
             return list(self.uploaded_files.values())
 
     def _sync_inbox_from_disk(self) -> None:
+        now = time.time()
+        if now - self._last_inbox_sync < 1.5:
+            return
+        self._last_inbox_sync = now
         try:
             from .config import INBOX_DIR
             if INBOX_DIR.is_dir():
@@ -435,6 +440,7 @@ class TransferManager:
 
         try:
             with socket.create_connection((target_ip, tcp_port), timeout=CONNECTION_TIMEOUT) as conn:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
                 conn.settimeout(TRANSFER_TIMEOUT)
@@ -529,6 +535,7 @@ class TransferManager:
                 t["ended_at"] = time.time()
 
     def receive_files_from_peer(self, conn: socket.socket, peer_ip: str) -> None:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
         conn.settimeout(TRANSFER_TIMEOUT)
@@ -589,19 +596,28 @@ class TransferManager:
                 try:
                     with temp_path.open("wb") as fh:
                         if expected_size > 0:
+                            buf = memoryview(bytearray(262144))
                             while written_bytes < expected_size:
                                 if self.is_transfer_cancelled(transfer_id):
                                     raise TransferCancelled("Receiving cancelled by user.")
 
-                                chunk_index, chunk, success = _recv_chunk_with_retry(conn)
-                                if not success:
-                                    raise RuntimeError(f"Failed to receive chunk for {file_name}")
-                                if chunk_index == 0xFFFFFFFF and len(chunk) == 0:
+                                header = _recv_exact(conn, 8)
+                                chunk_index, length = struct.unpack("!II", header)
+                                if chunk_index == 0xFFFFFFFF and length == 0:
                                     break
 
-                                fh.write(chunk)
-                                written_bytes += len(chunk)
-                                total_bytes_received += len(chunk)
+                                rem = length
+                                while rem > 0:
+                                    if self.is_transfer_cancelled(transfer_id):
+                                        raise TransferCancelled("Receiving cancelled by user.")
+                                    n = conn.recv_into(buf[:min(rem, 262144)])
+                                    if n == 0:
+                                        raise ConnectionError(f"Connection lost while receiving {file_name}")
+                                    fh.write(buf[:n])
+                                    rem -= n
+                                    written_bytes += n
+                                    total_bytes_received += n
+
                                 self._update_receiving_progress(transfer_id, peer_ip, file_name, written_bytes, expected_size)
                                 self._update_receiving_transfer(transfer_id, total_bytes_received)
 

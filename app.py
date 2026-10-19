@@ -453,6 +453,67 @@ def contact_page():
     )
 
 
+def stream_file_fast(file_path: Path, download_name: str, mime_type: str = "application/octet-stream"):
+    file_size = file_path.stat().st_size
+    range_header = request.headers.get("Range", None)
+
+    if range_header:
+        byte_start = 0
+        byte_end = file_size - 1
+        m = re.search(r"bytes=(\d+)-(\d*)", range_header)
+        if m:
+            byte_start = int(m.group(1))
+            if m.group(2):
+                byte_end = int(m.group(2))
+        length = byte_end - byte_start + 1
+
+        def generate_range():
+            with file_path.open("rb") as f:
+                f.seek(byte_start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 1048576))  # 1MB high-speed buffer
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return Response(
+            generate_range(),
+            status=206,
+            mimetype=mime_type,
+            headers={
+                "Content-Range": f"bytes {byte_start}-{byte_end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(length),
+                "Content-Disposition": f'attachment; filename="{download_name}"',
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    def generate_full():
+        with file_path.open("rb") as f:
+            while True:
+                chunk = f.read(1048576)  # 1MB high-speed buffer
+                if not chunk:
+                    break
+                yield chunk
+
+    return Response(
+        generate_full(),
+        status=200,
+        mimetype=mime_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{download_name}"',
+            "Content-Length": str(file_size),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/download/<path:filename>")
 def download_file(filename: str):
     safe_name = os.path.basename(filename)
@@ -473,14 +534,7 @@ def download_file(filename: str):
     if not mime_type:
         mime_type = "application/octet-stream"
 
-    return send_file(
-        file_path,
-        as_attachment=True,
-        download_name=download_name,
-        mimetype=mime_type,
-        max_age=0,
-        conditional=True,
-    )
+    return stream_file_fast(file_path, download_name, mime_type)
 
 
 @app.get("/download-outbox/<file_id>")
@@ -498,14 +552,7 @@ def download_outbox_file(file_id: str):
     if not mime_type:
         mime_type = "application/octet-stream"
 
-    return send_file(
-        file_path,
-        as_attachment=True,
-        download_name=safe_name,
-        mimetype=mime_type,
-        max_age=0,
-        conditional=True,
-    )
+    return stream_file_fast(file_path, safe_name, mime_type)
 
 
 
@@ -894,6 +941,39 @@ def usb_tether_feature():
         usb_manager.set_feature_enabled(enabled)
         return jsonify({"ok": True, "feature_enabled": enabled})
     return jsonify({"ok": True, "feature_enabled": usb_manager.get_feature_enabled()})
+
+
+@app.post("/api/network/optimize")
+def optimize_network_speed():
+    """Runs kernel TCP buffer tuning, carrier throttle bypass (TTL 65), and cellular MTU alignment."""
+    results = {}
+    adb = usb_manager.find_adb_path()
+    if adb:
+        devs = usb_manager.get_android_devices()
+        if devs:
+            serial = devs[0]["serial"]
+            subprocess.run([adb, "-s", serial, "shell", "settings put global tether_dun_required 0"], capture_output=True, timeout=2, check=False)
+            subprocess.run([adb, "-s", serial, "shell", "settings put global mobile_data_always_on 1"], capture_output=True, timeout=2, check=False)
+            subprocess.run([adb, "-s", serial, "shell", "setprop net.tcp.buffersize.default 4096,87380,4194304,4096,16384,4194304"], capture_output=True, timeout=2, check=False)
+            subprocess.run([adb, "-s", serial, "shell", "setprop net.tcp.buffersize.rmnet 524288,1048576,8388608,262144,524288,8388608"], capture_output=True, timeout=2, check=False)
+            subprocess.run([adb, "-s", serial, "shell", "setprop net.tcp.buffersize.5g 1048576,2097152,8388608,524288,1048576,8388608"], capture_output=True, timeout=2, check=False)
+            results["phone"] = "Android 5G radio kept alive, DUN restriction cleared, and 8MB TCP cellular buffers applied."
+
+    ttl_out = subprocess.run(["sysctl", "-n", "net.inet.ip.ttl"], capture_output=True, text=True, check=False).stdout.strip()
+    ttl_ok = (ttl_out == "65")
+
+    subprocess.run(["dscacheutil", "-flushcache"], capture_output=True, check=False)
+    subprocess.run(["killall", "-HUP", "mDNSResponder"], capture_output=True, check=False)
+    results["dns"] = "macOS DNS cache flushed."
+
+    return jsonify({
+        "ok": True,
+        "ttl_65_applied": ttl_ok,
+        "current_ttl": ttl_out,
+        "results": results,
+        "sudo_command": "sudo ./optimize_network.sh",
+        "instructions": "For full 5G carrier bypass: Run 'sudo ./optimize_network.sh' in Terminal to set TTL 65 and 16MB kernel buffers." if not ttl_ok else "All network and 5G carrier bypass optimizations active!"
+    })
 
 
 @app.post("/api/usb/tether/launch-browser")

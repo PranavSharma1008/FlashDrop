@@ -3,7 +3,8 @@ import java.net.*;
 import java.util.concurrent.*;
 
 public class FlashDropProxy {
-    private static final int BUFFER_SIZE = 65536;
+    private static final int BUFFER_SIZE = 262144;
+    private static final int SOCKET_BUF = 4194304;
     private static final ExecutorService pool = Executors.newCachedThreadPool();
     private static volatile boolean running = true;
     private static ServerSocket serverSocket = null;
@@ -21,7 +22,10 @@ public class FlashDropProxy {
         try {
             serverSocket = new ServerSocket();
             serverSocket.setReuseAddress(true);
-            serverSocket.bind(new InetSocketAddress("0.0.0.0", port), 250);
+            try {
+                serverSocket.setReceiveBufferSize(SOCKET_BUF);
+            } catch (Exception ignored) {}
+            serverSocket.bind(new InetSocketAddress("0.0.0.0", port), 500);
             System.out.println("FLASHDROP_PROXY_RUNNING:" + port);
             System.out.flush();
 
@@ -29,6 +33,10 @@ public class FlashDropProxy {
                 try {
                     final Socket client = serverSocket.accept();
                     client.setTcpNoDelay(true);
+                    try {
+                        client.setReceiveBufferSize(SOCKET_BUF);
+                        client.setSendBufferSize(SOCKET_BUF);
+                    } catch (Exception ignored) {}
                     pool.submit(new Runnable() {
                         public void run() {
                             handleClient(client);
@@ -131,6 +139,10 @@ public class FlashDropProxy {
         try {
             target = new Socket();
             target.setTcpNoDelay(true);
+            try {
+                target.setReceiveBufferSize(SOCKET_BUF);
+                target.setSendBufferSize(SOCKET_BUF);
+            } catch (Exception ignored) {}
             target.connect(new InetSocketAddress(host, port), 10000);
         } catch (Exception e) {
             out.write(new byte[]{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); // Host unreachable
@@ -175,6 +187,10 @@ public class FlashDropProxy {
         try {
             target = new Socket();
             target.setTcpNoDelay(true);
+            try {
+                target.setReceiveBufferSize(SOCKET_BUF);
+                target.setSendBufferSize(SOCKET_BUF);
+            } catch (Exception ignored) {}
             target.connect(new InetSocketAddress(host, port), 10000);
         } catch (Exception e) {
             out.write(new byte[]{0x00, 0x5B, 0, 0, 0, 0, 0, 0}); // Request rejected
@@ -285,6 +301,10 @@ public class FlashDropProxy {
             try {
                 target = new Socket();
                 target.setTcpNoDelay(true);
+                try {
+                    target.setReceiveBufferSize(SOCKET_BUF);
+                    target.setSendBufferSize(SOCKET_BUF);
+                } catch (Exception ignored) {}
                 target.connect(new InetSocketAddress(host, port), 10000);
             } catch (Exception e) {
                 out.write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes("UTF-8"));
@@ -319,6 +339,10 @@ public class FlashDropProxy {
             try {
                 target = new Socket();
                 target.setTcpNoDelay(true);
+                try {
+                    target.setReceiveBufferSize(SOCKET_BUF);
+                    target.setSendBufferSize(SOCKET_BUF);
+                } catch (Exception ignored) {}
                 target.connect(new InetSocketAddress(host, port), 10000);
             } catch (Exception e) {
                 out.write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes("UTF-8"));
@@ -361,8 +385,8 @@ public class FlashDropProxy {
             int n;
             while ((n = in.read(buf)) != -1) {
                 out.write(buf, 0, n);
-                out.flush();
             }
+            out.flush();
         } catch (Exception ignored) {
         } finally {
             try {

@@ -55,7 +55,10 @@ if [ -x "$ADB_BIN" ]; then
     echo "   -> Optimizing phone ($DEVICE)..."
     $ADB_BIN -s "$DEVICE" shell "settings put global tether_dun_required 0" 2>/dev/null || true
     $ADB_BIN -s "$DEVICE" shell "settings put global mobile_data_always_on 1" 2>/dev/null || true
-    echo "   -> Disabled tether DUN restriction & enabled mobile data keep-alive."
+    $ADB_BIN -s "$DEVICE" shell "setprop net.tcp.buffersize.default 4096,87380,4194304,4096,16384,4194304" 2>/dev/null || true
+    $ADB_BIN -s "$DEVICE" shell "setprop net.tcp.buffersize.rmnet 524288,1048576,8388608,262144,524288,8388608" 2>/dev/null || true
+    $ADB_BIN -s "$DEVICE" shell "setprop net.tcp.buffersize.5g 1048576,2097152,8388608,524288,1048576,8388608" 2>/dev/null || true
+    echo "   -> Disabled tether DUN restriction, enabled mobile data keep-alive & tuned 8MB 5G TCP buffers."
   fi
 fi
 

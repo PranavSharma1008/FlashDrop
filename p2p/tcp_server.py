@@ -31,8 +31,14 @@ class TCPReceiverServer:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
                 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                try:
+                    from .config import SOCKET_BUFFER_SIZE
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
+                except Exception:
+                    pass
                 server.bind((self.host, self.port))
-                server.listen(8)
+                server.listen(16)
                 self._sock = server
                 while self._sock:
                     try:
@@ -53,6 +59,10 @@ class TCPReceiverServer:
     def _handle_client(self, conn: socket.socket, peer_ip: str) -> None:
         with conn:
             try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                from .config import SOCKET_BUFFER_SIZE
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUFFER_SIZE)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUFFER_SIZE)
                 self.transfer_manager.receive_files_from_peer(conn, peer_ip)
             except Exception:
                 # Keep receiver resilient even if a peer sends malformed data.

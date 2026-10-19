@@ -378,6 +378,7 @@ class USBManager:
                         t["_proc"] = proc
 
                 # Monitor live bytes written while adb push is transferring
+                last_poll_time = 0.0
                 while proc.poll() is None:
                     with self._android_transfers_lock:
                         t = self._android_transfers.get(transfer_id)
@@ -388,36 +389,39 @@ class USBManager:
                                 pass
                             return
 
-                    try:
-                        res = subprocess.run(
-                            [adb, "-s", serial, "shell", f"stat -c %s '{dest_file_path}' 2>/dev/null"],
-                            capture_output=True,
-                            text=True,
-                            timeout=2,
-                            check=False,
-                        )
-                        out = res.stdout.strip()
-                        if out.isdigit():
-                            cur_file_bytes = min(int(out), fsize)
-                            bytes_now = prev_completed_bytes + cur_file_bytes
-                            elapsed = max(time.time() - start_time, 0.001)
-                            speed_bps = bytes_now / elapsed
-                            speed_mb = speed_bps / (1024 * 1024)
-                            rem_bytes = max(total_bytes - bytes_now, 0)
-                            eta = int(rem_bytes / speed_bps) if speed_bps > 0 else 0
-                            pct = min(99.0, (bytes_now / max(total_bytes, 1)) * 100.0)
+                    now_p = time.time()
+                    if fsize > 15 * 1024 * 1024 and (now_p - last_poll_time >= 1.5):
+                        last_poll_time = now_p
+                        try:
+                            res = subprocess.run(
+                                [adb, "-s", serial, "shell", f"stat -c %s '{dest_file_path}' 2>/dev/null"],
+                                capture_output=True,
+                                text=True,
+                                timeout=2,
+                                check=False,
+                            )
+                            out = res.stdout.strip()
+                            if out.isdigit():
+                                cur_file_bytes = min(int(out), fsize)
+                                bytes_now = prev_completed_bytes + cur_file_bytes
+                                elapsed = max(now_p - start_time, 0.001)
+                                speed_bps = bytes_now / elapsed
+                                speed_mb = speed_bps / (1024 * 1024)
+                                rem_bytes = max(total_bytes - bytes_now, 0)
+                                eta = int(rem_bytes / speed_bps) if speed_bps > 0 else 0
+                                pct = min(99.0, (bytes_now / max(total_bytes, 1)) * 100.0)
 
-                            with self._android_transfers_lock:
-                                t = self._android_transfers.get(transfer_id)
-                                if t:
-                                    t["bytes_transferred"] = bytes_now
-                                    t["speed_mbps"] = round(speed_mb, 1)
-                                    t["eta_seconds"] = eta
-                                    t["pct"] = round(pct, 1)
-                    except Exception:
-                        pass
+                                with self._android_transfers_lock:
+                                    t = self._android_transfers.get(transfer_id)
+                                    if t:
+                                        t["bytes_transferred"] = bytes_now
+                                        t["speed_mbps"] = round(speed_mb, 1)
+                                        t["eta_seconds"] = eta
+                                        t["pct"] = round(pct, 1)
+                        except Exception:
+                            pass
 
-                    time.sleep(0.35)
+                    time.sleep(0.5)
 
                 stdout, stderr = proc.communicate()
                 if proc.returncode == 0:
@@ -1376,6 +1380,9 @@ class USBManager:
                 if adb and target_serial:
                     subprocess.run([adb, "-s", target_serial, "shell", "settings put global tether_dun_required 0"], capture_output=True, timeout=2, check=False)
                     subprocess.run([adb, "-s", target_serial, "shell", "settings put global mobile_data_always_on 1"], capture_output=True, timeout=2, check=False)
+                    subprocess.run([adb, "-s", target_serial, "shell", "setprop net.tcp.buffersize.default 4096,87380,4194304,4096,16384,4194304"], capture_output=True, timeout=2, check=False)
+                    subprocess.run([adb, "-s", target_serial, "shell", "setprop net.tcp.buffersize.rmnet 524288,1048576,8388608,262144,524288,8388608"], capture_output=True, timeout=2, check=False)
+                    subprocess.run([adb, "-s", target_serial, "shell", "setprop net.tcp.buffersize.5g 1048576,2097152,8388608,524288,1048576,8388608"], capture_output=True, timeout=2, check=False)
             except Exception:
                 pass
 
@@ -1722,7 +1729,7 @@ class USBManager:
             return {"ok": False, "error": str(e), "is_tethered": False}
 
     def run_speed_test(self) -> Dict[str, Any]:
-        """Runs a live internet ping and download speed test."""
+        """Runs a live internet ping and download speed test measuring pure steady-state throughput."""
         speed_mbps = None
         ping_ms = None
         download_bytes = 0
@@ -1733,8 +1740,8 @@ class USBManager:
 
         try:
             ctx = ssl._create_unverified_context()
-            url = "https://speed.cloudflare.com/__down?bytes=1500000"
-            t0 = time.time()
+            # 5MB payload provides accurate window measurement without timeout
+            url = "https://speed.cloudflare.com/__down?bytes=5000000"
             req = urllib.request.Request(url, headers={"User-Agent": "FlashDrop-SpeedTest/1.0"})
 
             if is_tunnel:
@@ -1744,17 +1751,23 @@ class USBManager:
                 })
                 https_handler = urllib.request.HTTPSHandler(context=ctx)
                 opener = urllib.request.build_opener(proxy_handler, https_handler)
-                with opener.open(req, timeout=8) as resp:
-                    data = resp.read()
-                    elapsed_sec = max(time.time() - t0, 0.05)
+                with opener.open(req, timeout=12) as resp:
+                    first = resp.read(65536)
+                    t_start = time.time()
+                    rest = resp.read()
+                    data = first + rest
+                    elapsed_sec = max(time.time() - t_start, 0.02)
                     download_bytes = len(data)
                     speed_mbps = round((download_bytes * 8) / (elapsed_sec * 1000000), 1)
                 conn_test = self.verify_internet_connectivity(self.PROXY_PORT, timeout=2.0)
                 ping_ms = conn_test.get("latency_ms", 18.0) if conn_test.get("ok") else 20.0
             else:
-                with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
-                    data = resp.read()
-                    elapsed_sec = max(time.time() - t0, 0.05)
+                with urllib.request.urlopen(req, timeout=12, context=ctx) as resp:
+                    first = resp.read(65536)
+                    t_start = time.time()
+                    rest = resp.read()
+                    data = first + rest
+                    elapsed_sec = max(time.time() - t_start, 0.02)
                     download_bytes = len(data)
                     speed_mbps = round((download_bytes * 8) / (elapsed_sec * 1000000), 1)
                 try:

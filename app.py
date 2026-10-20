@@ -744,6 +744,7 @@ def receiving_progress():
 @app.delete("/api/outbox/all")
 def clear_all_outbox():
     count = transfer_manager.clear_all_outbox()
+    rag_engine.clear_all_index()
     return jsonify({"ok": True, "count": count})
 
 

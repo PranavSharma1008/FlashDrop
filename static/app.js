@@ -4159,6 +4159,48 @@ function updateAiDocBanner() {
   }
 }
 
+function resetAiChatHistory(docName = null) {
+  const chatContainer = byId("aiChatMessages");
+  if (!chatContainer) return;
+
+  const greeting = docName
+    ? `👋 <strong>FlashDrop AI session started fresh.</strong><br>Active document: <strong>${escapeHtml(docName)}</strong>.<br>No previous user history is carried over. Ask any question about this document below!`
+    : `👋 <strong>Hello! I am your FlashDrop AI Assistant.</strong><br>Every session starts completely fresh with zero retained user history. Select any file from Inbox or Outbox to analyze it, or ask a question below!`;
+
+  chatContainer.innerHTML = `
+    <div class="ai-message assistant-message">
+      <div class="ai-message-bubble">
+        ${greeting}
+      </div>
+    </div>
+  `;
+}
+
+async function startNewAiSession() {
+  ragState.activeFiles = [];
+  ragState.activeFileId = null;
+  ragState.activeFilename = null;
+  ragState.isQueryRunning = false;
+
+  try {
+    await fetchJSON("/api/rag/file/all", { method: "DELETE" });
+    ragState.indexedFiles.clear();
+  } catch (e) {
+    console.warn("Failed to clear backend memory:", e);
+  }
+
+  resetAiChatHistory();
+  const input = byId("aiQueryInput");
+  if (input) {
+    input.value = "";
+    input.style.height = "auto";
+    input.focus();
+  }
+
+  updateAiDocBanner();
+  Toast.success("✨ Started fresh session! All previous user context and document memory cleared.");
+}
+
 function openAiChatForFile(fileId, filename) {
   ragState.activeFileId = fileId;
   ragState.activeFilename = filename;
@@ -4166,6 +4208,9 @@ function openAiChatForFile(fileId, filename) {
 
   const modal = byId("aiChatModal");
   if (modal) modal.classList.remove("hidden");
+
+  // Fresh session: wipe any old chat messages from previous files/sessions
+  resetAiChatHistory(filename);
 
   updateAiDocBanner();
   checkRagStatus().then(() => {
@@ -4178,7 +4223,10 @@ function openAiChatForFile(fileId, filename) {
 
   setTimeout(() => {
     const input = byId("aiQueryInput");
-    if (input) input.focus();
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
   }, 100);
 }
 
@@ -4218,10 +4266,12 @@ function openAiChatModal() {
       ragState.activeFileId = selectedList.map((f) => f.fileId).join(",");
       ragState.activeFilename = `${selectedList.length} Selected Files: ${selectedList.map((f) => f.filename).join(", ")}`;
     }
+    resetAiChatHistory(ragState.activeFilename);
   } else {
     ragState.activeFiles = [];
     ragState.activeFileId = null;
     ragState.activeFilename = null;
+    resetAiChatHistory();
   }
 
   updateAiDocBanner();
@@ -4239,13 +4289,24 @@ function openAiChatModal() {
 
   setTimeout(() => {
     const input = byId("aiQueryInput");
-    if (input) input.focus();
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
   }, 100);
 }
 
 function closeAiChatModal() {
   const modal = byId("aiChatModal");
   if (modal) modal.classList.add("hidden");
+  const input = byId("aiQueryInput");
+  if (input) {
+    input.value = "";
+    input.style.height = "auto";
+  }
+  ragState.isQueryRunning = false;
+  // Always clean chat messages so no user history is retained when closing
+  resetAiChatHistory();
 }
 
 async function indexCurrentDocument() {
@@ -4341,17 +4402,23 @@ async function clearAllAiMemory() {
     ragState.activeFiles = [];
     ragState.activeFileId = null;
     ragState.activeFilename = null;
+    ragState.isQueryRunning = false;
 
     const chatContainer = byId("aiChatMessages");
     if (chatContainer) {
       chatContainer.innerHTML = `
         <div class="ai-message assistant-message">
           <div class="ai-message-bubble">
-            👋 <strong>FlashDrop AI memory is clear!</strong><br>
-            All previous document indexes and task histories have been wiped. Select a file or transfer new files to ask questions.
+            👋 <strong>FlashDrop AI memory cleared!</strong><br>
+            All previous document indexes and user histories have been wiped. Every new session starts fresh with zero retained context.
           </div>
         </div>
       `;
+    }
+    const input = byId("aiQueryInput");
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
     }
     updateAiDocBanner();
     Toast.success("🧹 All previous tasks and AI document memory wiped clean.");
@@ -4769,6 +4836,8 @@ window.addEventListener("DOMContentLoaded", () => {
   if (aiSaveConfigBtn) aiSaveConfigBtn.addEventListener("click", saveRagConfig);
   if (aiIndexCurrentDocBtn) aiIndexCurrentDocBtn.addEventListener("click", indexCurrentDocument);
   if (aiClearCurrentDocIndexBtn) aiClearCurrentDocIndexBtn.addEventListener("click", clearCurrentDocumentIndex);
+  const aiNewSessionBtn = byId("aiNewSessionBtn");
+  if (aiNewSessionBtn) aiNewSessionBtn.addEventListener("click", startNewAiSession);
   const aiClearAllMemoryBtn = byId("aiClearAllMemoryBtn");
   if (aiClearAllMemoryBtn) aiClearAllMemoryBtn.addEventListener("click", clearAllAiMemory);
   const aiClearAllDocsBtn = byId("aiClearAllDocsBtn");

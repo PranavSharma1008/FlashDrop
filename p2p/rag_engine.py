@@ -73,6 +73,8 @@ class RAGEngine:
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_file_id ON rag_chunks(file_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_filename ON rag_chunks(filename);")
+            # Ensure fresh session on startup: wipe any leftover past user document chunks
+            conn.execute("DELETE FROM rag_chunks;")
             conn.commit()
 
     def _load_config(self):
@@ -509,65 +511,46 @@ class RAGEngine:
                 f"Provide a clear, helpful, and friendly step-by-step response to the user's question."
             )
 
-        # If no specific documents are targeted and the user asks a system or connection question, answer with FlashDrop's built-in system guide directly
-        if not targets and is_system_q:
-            try:
-                answer = self._generate_with_fallback(_get_flashdrop_guide())
+        # If no specific documents are targeted:
+        if not targets:
+            if is_system_q:
+                try:
+                    answer = self._generate_with_fallback(_get_flashdrop_guide())
+                    return {
+                        "answer": answer,
+                        "sources": [],
+                        "model": self.chat_model,
+                    }
+                except Exception as e:
+                    logger.error(f"Gemini generation error: {e}")
+                    raise RuntimeError(f"Gemini generation failed: {e}")
+            else:
                 return {
-                    "answer": answer,
+                    "answer": "No document is selected for this session. FlashDrop AI starts fresh with zero retained user history or previous document context. Please select a document from Inbox or Outbox to ask questions about it.",
                     "sources": [],
                     "model": self.chat_model,
                 }
-            except Exception as e:
-                logger.error(f"Gemini generation error: {e}")
-                raise RuntimeError(f"Gemini generation failed: {e}")
 
-        # 1. Retrieve candidates from SQLite
+        # 1. Retrieve candidates from SQLite strictly for targeted files in this session
         candidates = []
         with sqlite3.connect(self._db_path) as conn:
             cur = conn.cursor()
-            if targets:
-                placeholders = ",".join("?" for _ in targets)
-                cur.execute(
-                    f"SELECT id, file_id, filename, chunk_index, page_number, text_content, embedding FROM rag_chunks WHERE file_id IN ({placeholders}) OR filename IN ({placeholders})",
-                    tuple(targets + targets),
-                )
-            else:
-                cur.execute(
-                    "SELECT id, file_id, filename, chunk_index, page_number, text_content, embedding FROM rag_chunks"
-                )
-
+            placeholders = ",".join("?" for _ in targets)
+            cur.execute(
+                f"SELECT id, file_id, filename, chunk_index, page_number, text_content, embedding FROM rag_chunks WHERE file_id IN ({placeholders}) OR filename IN ({placeholders})",
+                tuple(targets + targets),
+            )
             rows = cur.fetchall()
 
-        # If no chunks match
+        # If no chunks match for targeted files
         if not rows:
-            if not is_system_q:
-                if targets:
-                    target_names = ", ".join(f"'{t}'" for t in targets[:4])
-                    more_txt = f" and {len(targets) - 4} more" if len(targets) > 4 else ""
-                    return {
-                        "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet. Please click 'Index Document' to prepare them for questions.",
-                        "sources": [],
-                        "model": self.chat_model,
-                    }
-                else:
-                    return {
-                        "answer": "No documents are currently indexed in FlashDrop AI. Memory has been cleared and no previous task or document data is available. Please select or receive a file and index it to ask questions.",
-                        "sources": [],
-                        "model": self.chat_model,
-                    }
-
-            general_prompt = _get_flashdrop_guide()
-            try:
-                answer = self._generate_with_fallback(general_prompt)
-                return {
-                    "answer": answer,
-                    "sources": [],
-                    "model": self.chat_model,
-                }
-            except Exception as e:
-                logger.error(f"Gemini generation error: {e}")
-                raise RuntimeError(f"Gemini generation failed: {e}")
+            target_names = ", ".join(f"'{t}'" for t in targets[:4])
+            more_txt = f" and {len(targets) - 4} more" if len(targets) > 4 else ""
+            return {
+                "answer": f"The selected document(s) ({target_names}{more_txt}) have not been indexed yet for this session. Please click '⚡ Index Document' to prepare them for questions.",
+                "sources": [],
+                "model": self.chat_model,
+            }
 
         # 2. Embed question with fallback
         try:

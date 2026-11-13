@@ -1515,6 +1515,11 @@ body.gallery-drag-selecting {
   display: block;
 }
 
+.footer-icon-link:hover .youtube-icon {
+  transform: scale(1.08);
+  transition: transform var(--transition-fast);
+}
+
 body.dark-mode .github-icon,
 body.dark-mode .footer-icon-link img[alt="GitHub"],
 body.dark-mode img.footer-icon[src*="github"] {

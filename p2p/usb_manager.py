@@ -91,7 +91,7 @@ class USBManager:
     # ANDROID (ADB) METHODS
     # =========================================================================
 
-    def get_android_devices(self) -> List[Dict[str, Any]]:
+    def get_android_devices(self, include_all: bool = False) -> List[Dict[str, Any]]:
         """Returns a list of connected Android devices via ADB."""
         adb = self.find_adb_path()
         if not adb:
@@ -158,11 +158,11 @@ class USBManager:
                     "details": kv_info,
                 })
 
-            # Deduplicate: If a physical USB device is connected, keep ONLY the original physical device
-            # and filter out any duplicate wireless adb connections (e.g. 192.168.81.117:5555)
-            usb_devices = [d for d in devices if d.get("connection_type") == "usb"]
-            if usb_devices:
-                devices = usb_devices
+            # Unless include_all is requested, deduplicate by keeping physical USB over Wi-Fi
+            if not include_all:
+                usb_devices = [d for d in devices if d.get("connection_type") == "usb"]
+                if usb_devices:
+                    devices = usb_devices
 
             if devices:
                 self._cached_android_devices = devices
@@ -193,6 +193,54 @@ class USBManager:
         except Exception as e:
             logger.warning("Failed to list Android devices: %s", e)
             return self._cached_android_devices if (time.time() - self._last_android_detect_time < 5.0) else []
+
+    def get_android_device_ips(self, serial: Optional[str] = None) -> List[str]:
+        """Queries connected Android device via ADB for its active Wi-Fi and hotspot IPv4 addresses."""
+        adb = self.find_adb_path()
+        if not adb:
+            return []
+
+        base_cmd = [adb]
+        if serial:
+            base_cmd.extend(["-s", serial])
+
+        ips = []
+        try:
+            res = subprocess.run(
+                base_cmd + ["shell", "ip", "-4", "-o", "addr", "show"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            for line in res.stdout.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 4 and parts[2] == "inet":
+                    ip_cidr = parts[3]
+                    ip = ip_cidr.split("/")[0]
+                    if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                        ips.append(ip)
+        except Exception:
+            pass
+
+        if not ips:
+            for prop in ["dhcp.wlan0.ipaddress", "dhcp.wlan1.ipaddress", "wifi.interface.ip"]:
+                try:
+                    res = subprocess.run(
+                        base_cmd + ["shell", "getprop", prop],
+                        capture_output=True,
+                        text=True,
+                        timeout=2,
+                        check=False,
+                    )
+                    out = res.stdout.strip()
+                    if out and re.match(r"^\d+\.\d+\.\d+\.\d+$", out) and not out.startswith("127."):
+                        if out not in ips:
+                            ips.append(out)
+                except Exception:
+                    pass
+
+        return ips
 
     def start_android_transfer(
         self,
@@ -2109,8 +2157,37 @@ class USBManager:
 
         return devices
 
+    _xcode_cli_checked: Optional[bool] = None
+
+    def _is_xcode_cli_ready(self) -> bool:
+        """Checks if Xcode developer tools are ready to run non-interactively without triggering system auth popups."""
+        if USBManager._xcode_cli_checked is not None:
+            return USBManager._xcode_cli_checked
+
+        if not shutil.which("xcodebuild") or not shutil.which("xcrun"):
+            USBManager._xcode_cli_checked = False
+            return False
+
+        try:
+            # -checkFirstLaunchStatus checks whether Xcode first-launch tasks are required.
+            # Returns 0 if ready, non-zero (like 69) if first launch is pending or needs root authorization.
+            res = subprocess.run(
+                ["xcodebuild", "-checkFirstLaunchStatus"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            USBManager._xcode_cli_checked = (res.returncode == 0)
+        except Exception:
+            USBManager._xcode_cli_checked = False
+
+        return USBManager._xcode_cli_checked
+
     def _query_devicectl(self) -> List[Dict[str, Any]]:
         """Queries Apple devicectl CLI for attached devices (macOS 14+ / Xcode 15+)."""
+        if not self._is_xcode_cli_ready():
+            return []
         if not shutil.which("xcrun"):
             return []
 
@@ -2355,7 +2432,7 @@ class USBManager:
 
     def get_best_android_serial(self, preferred_type: Optional[str] = None) -> Optional[str]:
         """Returns the best connected Android device serial matching the preferred connection type (usb or wifi)."""
-        devices = self.get_android_devices()
+        devices = self.get_android_devices(include_all=True)
         if not devices:
             adb = self.find_adb_path()
             if adb:
@@ -2637,6 +2714,35 @@ class USBManager:
         else:
             target_serial = serial or self.get_best_android_serial(preferred_type=connection_type)
 
+            # If target has an IP address format or connection_type is wifi:
+            # Verify if connected; if not, automatically connect via connect_wireless_adb first
+            if target_serial and ("." in target_serial or ":" in target_serial):
+                clean_target = target_serial.strip()
+                if ":" not in clean_target:
+                    clean_target = f"{clean_target}:5555"
+
+                adb = self.find_adb_path()
+                is_connected = False
+                if adb:
+                    try:
+                        chk = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=2, check=False)
+                        for l in chk.stdout.splitlines()[1:]:
+                            if clean_target in l and "device" in l:
+                                is_connected = True
+                                break
+                    except Exception:
+                        pass
+
+                if not is_connected:
+                    conn_res = self.connect_wireless_adb(clean_target)
+                    if not conn_res.get("ok"):
+                        return {
+                            "ok": False,
+                            "error": f"Failed to connect wirelessly to {clean_target}: {conn_res.get('error')}",
+                        }
+
+                target_serial = clean_target
+
         # Wake device and dismiss lock screen so it's ready inside scrcpy
         if wake_device and target_serial:
             self.wake_android_device(target_serial)
@@ -2718,10 +2824,14 @@ class USBManager:
             return {"ok": False, "error": str(e)}
 
     def enable_wireless_adb(self, serial: Optional[str] = None, port: int = 5555) -> Dict[str, Any]:
-        """Switches connected USB Android device to wireless ADB mode (adb tcpip {port})."""
+        """Switches connected USB Android device to wireless ADB mode (adb tcpip {port}) and auto-connects."""
         adb = self.find_adb_path()
         if not adb:
             return {"ok": False, "error": "ADB is not installed or available."}
+
+        # Step 1: Detect phone IP while it's still plugged in via USB
+        discovered_ips = self.get_android_device_ips(serial)
+        primary_ip = discovered_ips[0] if discovered_ips else None
 
         cmd = [adb]
         if serial:
@@ -2731,10 +2841,26 @@ class USBManager:
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
             if res.returncode == 0 or "restarting in TCP mode" in res.stdout:
+                connected_wireless = False
+                if primary_ip:
+                    # Brief wait for ADB daemon restart on device
+                    time.sleep(0.6)
+                    conn_res = self.connect_wireless_adb(primary_ip, port=port)
+                    connected_wireless = conn_res.get("ok", False)
+
+                if primary_ip and connected_wireless:
+                    msg = f"Switched to Port {port} and automatically connected to your phone at {primary_ip}:{port}! You can now unplug the USB cable and mirror wirelessly."
+                elif primary_ip:
+                    msg = f"Switched Android to wireless ADB mode on port {port}. Phone IP detected: {primary_ip}."
+                else:
+                    msg = f"Switched Android to wireless ADB mode on port {port}. You can now unplug the cable and connect via Wi-Fi!"
+
                 return {
                     "ok": True,
-                    "message": f"Switched Android to wireless ADB mode on port {port}. You can now unplug the cable and connect via Wi-Fi!",
+                    "message": msg,
                     "port": port,
+                    "phone_ip": primary_ip or "",
+                    "connected": connected_wireless,
                 }
             return {"ok": False, "error": res.stderr.strip() or res.stdout.strip()}
         except Exception as e:
@@ -2851,3 +2977,252 @@ class USBManager:
             return res.returncode == 0
         except Exception:
             return False
+
+    def get_default_gateway(self) -> Optional[str]:
+        """Gets default IPv4 gateway IP (e.g. hotspot phone IP or Wi-Fi router)."""
+        try:
+            res = subprocess.run(
+                ["route", "-n", "get", "default"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            for line in res.stdout.splitlines():
+                line = line.strip()
+                if line.startswith("gateway:"):
+                    gw = line.split(":", 1)[1].strip()
+                    if gw and re.match(r"^\d+\.\d+\.\d+\.\d+$", gw):
+                        return gw
+        except Exception:
+            pass
+
+        try:
+            res = subprocess.run(
+                ["netstat", "-nr", "-f", "inet"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            for line in res.stdout.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0] == "default":
+                    gw = parts[1]
+                    if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw):
+                        return gw
+        except Exception:
+            pass
+
+        return None
+
+    def _is_port_open(self, ip: str, port: int = 5555, timeout: float = 0.25) -> bool:
+        """Fast non-blocking TCP port probe."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(timeout)
+                return s.connect_ex((ip, port)) == 0
+        except Exception:
+            return False
+
+    def detect_network_mode(self) -> Dict[str, Any]:
+        """
+        Determines current network environment:
+        - Case 1: Same Wi-Fi network (Home/Office Wi-Fi)
+        - Case 2: Mobile Hotspot (Phone Hotspot ON, Mac connected to it)
+        """
+        from p2p.network import get_local_ip
+        mac_ip = get_local_ip()
+        gateway = self.get_default_gateway()
+
+        # Check if gateway matches known mobile hotspot subnets:
+        # - Android default hotspot subnet: 192.168.43.0/24 (gateway 192.168.43.1)
+        # - Samsung / other vendors: 192.168.44.1, 192.168.49.1, 192.168.137.1
+        # - iOS hotspot subnet: 172.20.10.0/28 (gateway 172.20.10.1)
+        is_android_hotspot = False
+        is_ios_hotspot = False
+        if gateway:
+            if gateway.startswith("192.168.43.") or gateway in ("192.168.44.1", "192.168.49.1"):
+                is_android_hotspot = True
+            elif gateway.startswith("172.20.10."):
+                is_ios_hotspot = True
+
+        # Probe port 5555 on gateway: if open, phone has wireless ADB active!
+        is_adb_open = False
+        if gateway and gateway != mac_ip:
+            is_adb_open = self._is_port_open(gateway, 5555, timeout=0.25)
+            if is_adb_open:
+                is_android_hotspot = True
+
+        is_hotspot = is_android_hotspot or is_ios_hotspot
+        mode = "android_hotspot" if is_android_hotspot else ("ios_hotspot" if is_ios_hotspot else "wifi")
+
+        return {
+            "mode": mode,
+            "is_hotspot": is_hotspot,
+            "gateway_ip": gateway or "",
+            "mac_ip": mac_ip,
+            "is_adb_open_on_gateway": is_adb_open,
+        }
+
+    def discover_wireless_candidates(self, recent_clients: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """
+        Discovers Android phone candidates for wireless screen mirroring across:
+        1. Already-connected ADB wireless devices
+        2. Mobile hotspot phone (Default gateway)
+        3. USB-connected Android device's Wi-Fi IP
+        4. Mobile devices that visited FlashDrop on Wi-Fi (recent_clients)
+        5. Active ARP entries with port 5555 open
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from p2p.network import get_all_local_ips, get_local_ip
+
+        mac_ip = get_local_ip()
+        all_mac_ips = set(get_all_local_ips() + [mac_ip, "127.0.0.1"])
+        net_info = self.detect_network_mode()
+        gateway = net_info.get("gateway_ip")
+
+        candidates: List[Dict[str, Any]] = []
+        seen_ips: set[str] = set()
+
+        # 1. Already connected wireless devices in adb
+        all_adb_devs = self.get_android_devices(include_all=True)
+        wifi_adb_devs = [d for d in all_adb_devs if d.get("connection_type") == "wifi"]
+        for d in wifi_adb_devs:
+            s = d.get("serial", "")
+            host = s.split(":")[0] if ":" in s else s
+            if host not in seen_ips:
+                seen_ips.add(host)
+                candidates.append({
+                    "ip": host,
+                    "port": int(s.split(":")[1]) if ":" in s else 5555,
+                    "serial": s,
+                    "label": f"{d.get('name', 'Android Phone')} (Connected)",
+                    "type": "adb_connected",
+                    "is_ready": True,
+                    "is_connected": True,
+                })
+
+        # 2. USB connected device's Wi-Fi/Hotspot IP
+        usb_devs = [d for d in all_adb_devs if d.get("connection_type") == "usb"]
+        for d in usb_devs:
+            u_serial = d.get("serial")
+            for dev_ip in self.get_android_device_ips(u_serial):
+                if dev_ip not in seen_ips and dev_ip not in all_mac_ips:
+                    seen_ips.add(dev_ip)
+                    candidates.append({
+                        "ip": dev_ip,
+                        "port": 5555,
+                        "serial": f"{dev_ip}:5555",
+                        "label": f"{d.get('name', 'USB Phone')} (Wi-Fi)",
+                        "type": "usb_paired",
+                        "is_ready": False,
+                        "is_connected": False,
+                    })
+
+        # 3. Default Gateway (Case 2: Mobile Hotspot Phone)
+        if gateway and gateway not in seen_ips and gateway not in all_mac_ips:
+            seen_ips.add(gateway)
+            label = "Phone Hotspot Gateway" if net_info.get("is_hotspot") else "Network Gateway"
+            candidates.append({
+                "ip": gateway,
+                "port": 5555,
+                "serial": f"{gateway}:5555",
+                "label": label,
+                "type": "hotspot" if net_info.get("is_hotspot") else "gateway",
+                "is_ready": False,
+                "is_connected": False,
+                "is_hotspot": net_info.get("is_hotspot", False),
+            })
+
+        # 4. Recent mobile clients from FlashDrop web requests
+        if recent_clients:
+            for rc in recent_clients:
+                rc_ip = rc.get("ip")
+                if rc_ip and rc_ip not in seen_ips and rc_ip not in all_mac_ips:
+                    seen_ips.add(rc_ip)
+                    candidates.append({
+                        "ip": rc_ip,
+                        "port": 5555,
+                        "serial": f"{rc_ip}:5555",
+                        "label": rc.get("label", "Mobile Client"),
+                        "type": "client_visitor",
+                        "is_ready": False,
+                        "is_connected": False,
+                    })
+
+        # 5. ARP entries on the local network
+        try:
+            res = subprocess.run(["arp", "-a", "-n"], capture_output=True, text=True, timeout=1.5, check=False)
+            for line in res.stdout.splitlines():
+                m = re.search(r"\(([\d\.]+)\)\s+at\s+([a-fA-F0-9:]+)", line)
+                if m:
+                    a_ip, a_mac = m.group(1), m.group(2)
+                    if (
+                        a_ip not in seen_ips
+                        and a_ip not in all_mac_ips
+                        and not a_ip.startswith("224.")
+                        and not a_ip.startswith("239.")
+                        and not a_ip.endswith(".255")
+                        and a_mac != "(incomplete)"
+                    ):
+                        seen_ips.add(a_ip)
+                        candidates.append({
+                            "ip": a_ip,
+                            "port": 5555,
+                            "serial": f"{a_ip}:5555",
+                            "label": f"LAN Device ({a_ip})",
+                            "type": "arp_entry",
+                            "is_ready": False,
+                            "is_connected": False,
+                        })
+        except Exception:
+            pass
+
+        # Test port 5555 on candidate IPs concurrently (0.25s timeout each)
+        def _check_cand(cand: Dict[str, Any]) -> Dict[str, Any]:
+            if cand.get("is_connected"):
+                return cand
+            cand_ip = cand.get("ip", "")
+            if cand_ip and self._is_port_open(cand_ip, cand.get("port", 5555), timeout=0.25):
+                cand["is_ready"] = True
+            return cand
+
+        if candidates:
+            with ThreadPoolExecutor(max_workers=min(20, max(1, len(candidates)))) as executor:
+                candidates = list(executor.map(_check_cand, candidates))
+
+        # Select suggested IP
+        suggested_ip = ""
+        for c in candidates:
+            if c.get("is_connected"):
+                suggested_ip = c["ip"]
+                break
+        if not suggested_ip:
+            for c in candidates:
+                if c.get("is_ready"):
+                    suggested_ip = c["ip"]
+                    break
+        if not suggested_ip and net_info.get("is_hotspot") and gateway:
+            suggested_ip = gateway
+        if not suggested_ip:
+            for c in candidates:
+                if c.get("type") == "usb_paired":
+                    suggested_ip = c["ip"]
+                    break
+        if not suggested_ip:
+            for c in candidates:
+                if c.get("type") == "client_visitor":
+                    suggested_ip = c["ip"]
+                    break
+        if not suggested_ip and candidates:
+            suggested_ip = candidates[0]["ip"]
+
+        return {
+            "ok": True,
+            "network_info": net_info,
+            "candidates": candidates,
+            "suggested_ip": suggested_ip,
+            "connected_wifi_devices": wifi_adb_devs,
+            "usb_devices": usb_devs,
+        }

@@ -1,0 +1,767 @@
+================================================================================
+⚡ FLASHDROP — COMPREHENSIVE PROJECT OVERVIEW & ARCHITECTURE SPECIFICATION
+================================================================================
+Project Name    : FlashDrop
+Tagline         : Ultra-High-Speed Local P2P File Sharing, 60 FPS Android
+                  Screen Mirroring, Wired USB Mobile Internet & Gemini RAG AI
+Author / Creator: Pranav Sharma
+License         : MIT License
+Platform Support: macOS (Apple Silicon & Intel), Windows 10/11, Linux,
+                  Android (8.0+), iOS (iPhone 12.0+)
+Primary Language: Python 3.9+ (Core Engine & Flask Backend)
+Frontend Tech   : Modern Glassmorphic Dark UI (HTML5, Vanilla JS, CSS3)
+Hardware Tech   : ADB (Android Debug Bridge), scrcpy, TetherKit, TCP Sockets
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1.  EXECUTIVE SUMMARY
+2.  CORE FEATURES & CAPABILITIES
+3.  TECHNICAL STACK & DEPENDENCIES
+4.  HIGH-LEVEL SYSTEM ARCHITECTURE & DATA FLOWS
+5.  COMPLETE REPOSITORY & FILE STRUCTURE
+6.  IN-DEPTH MODULE BREAKDOWN
+    6.1.  app.py (Flask Web Application & API Controller)
+    6.2.  p2p/config.py (Runtime Configuration & Port Auto-Reclaim)
+    6.3.  p2p/transfer_manager.py (Sequential Socket Streaming Engine)
+    6.4.  p2p/tcp_server.py (Dedicated Raw Binary TCP Socket Server)
+    6.5.  p2p/usb_manager.py (Hardware, ADB, Tethering & Mirroring Controller)
+    6.6.  p2p/network.py (Network Interface Discovery & IP Resolution)
+    6.7.  p2p/rag_engine.py (Gemini Retrieval-Augmented Generation Engine)
+    6.8.  p2p/exporter.py (In-Memory ZIP & Pure-Python PDF Exporter)
+    6.9.  Shell Automation Scripts (flashdrop.sh, optimize_network.sh, cloudflare.sh)
+    6.10. Android Proxy Assets (FlashDropProxy.java, classes.dex, JAR)
+7.  NETWORK & PERFORMANCE ENGINEERING BREAKTHROUGHS
+    7.1.  Sequential 16MB Chunk Streaming vs. False Parallelism
+    7.2.  8MB Kernel TCP Window & Socket Buffer Optimization
+    7.3.  Carrier Hotspot Throttle Bypass (TTL = 65 Trick)
+    7.4.  Cellular MTU 1400 Alignment & Modem Buffer Tuning
+    7.5.  AirPlay Port Conflict Auto-Detection (Port 5000 vs. 5001)
+    7.6.  Android FLAG_SECURE Bypass (Canvas Pattern & PIN Unlock)
+8.  SYSTEM REQUIREMENTS & PREREQUISITES
+9.  STEP-BY-STEP INSTALLATION & RUNTIME GUIDE
+10. USER WORKFLOWS & OPERATIONAL MODES
+    10.1. Wireless P2P File Transfer (LAN / Wi-Fi)
+    10.2. Direct USB Cable Transfer & Remote Phone File Explorer
+    10.3. 60 FPS Screen Mirroring (Wired USB Mode)
+    10.4. Wireless 60 FPS Screen Mirroring (ADB Port 5555 Mode)
+    10.5. Stealth Screen-Off Control Mode
+    10.6. On-Screen Pattern & PIN Unlock
+    10.7. Wired USB Mobile Internet (TetherKit 5G/4G on macOS)
+    10.8. FlashDrop AI Assistant (RAG Document Q&A)
+    10.9. Global Public Internet Mode (Cloudflare Tunnel)
+11. COMPLETE REST API ENDPOINT REFERENCE
+12. TROUBLESHOOTING & FREQUENTLY ASKED QUESTIONS (FAQ)
+13. SUMMARY & FUTURE ROADMAP
+
+================================================================================
+1. EXECUTIVE SUMMARY
+================================================================================
+FlashDrop is a versatile, zero-cloud, 100% private peer-to-peer data
+transmission, device control, and internet bridging platform.
+
+Born out of the limitations of existing commercial file-sharing utilities (which
+often require internet connections, compress files, enforce file-size limits,
+or compromise privacy), FlashDrop operates entirely on local physical networks
+and direct hardware connections.
+
+Key Highlights:
+- Wire-Speed Transmission: Achieves 500–600+ MB/s over local Wi-Fi or USB-C,
+  transferring a 1 GB file in ~4 to 7 seconds.
+- Native Hardware Screen Casting: Integrates Genymobile scrcpy for 60 FPS
+  ultra-low latency (~15ms) Android screen mirroring with full mouse/keyboard
+  control.
+- System-Wide Wired 5G Tethering: Routes cellular data from Android to macOS
+  over a simple USB cable, bypassing mobile carrier hotspot throttling (TTL 65)
+  and working system-wide with Mac Wi-Fi turned off.
+- Document Intelligence: Features a built-in Retrieval-Augmented Generation
+  (RAG) assistant powered by Google Gemini, allowing users to index and chat
+  with received PDFs, Office documents, spreadsheets, and source code.
+- Remote Sharing Without Router Setup: Includes automated Cloudflare quick
+  tunnels (./cloudflare.sh) allowing secure HTTPS connections across different
+  cellular/Wi-Fi networks without port-forwarding.
+
+================================================================================
+2. CORE FEATURES & CAPABILITIES
+================================================================================
+1. High-Speed P2P Socket Transfers
+   - Raw binary TCP socket protocol operating on dedicated port 9009.
+   - 16 MB chunk streaming pipeline with 8 MB OS socket buffer sizes.
+   - SHA-256 integrity verification with automatic chunk-retry mechanisms.
+   - Real-time bidirectional progress, speed (MB/s), and ETA calculation.
+
+2. Android 60 FPS Native Screen Mirroring & Control
+   - Native scrcpy integration offering silky-smooth 60 FPS display at ~15ms
+     perceptible latency.
+   - Bidirectional mouse navigation, tap gestures, text input, and hotkeys.
+   - Dual-mode support: High-throughput Wired USB and cord-free Wireless Wi-Fi
+     (via ADB over TCP port 5555 or Android 11+ Wireless Debugging).
+
+3. Stealth Screen-Off Device Control
+   - Allows users to mirror and fully navigate their Android phone on their
+     computer while the physical phone screen stays completely turned off,
+     motionless, and cool to the touch.
+
+4. On-Screen Pattern & PIN Device Unlock
+   - Circumvents Android's native FLAG_SECURE protection (which turns remote
+     lockscreens black) by providing an interactive HTML5 3x3 pattern canvas
+     and numeric keypad that injects input gestures directly via ADB.
+   - Includes secure local pattern caching for single-click future unlocks.
+
+5. Wired Mobile Internet & Carrier Bypass (macOS)
+   - Delivers unthrottled 5G/4G internet directly to Mac computers via USB cable.
+   - Uses TetherKit driver integration to establish a virtual Ethernet adapter
+     (feth0), eliminating Mac's lack of native RNDIS drivers.
+   - Bypasses carrier hotspot data restrictions (Jio, Airtel, Vodafone, AT&T,
+     T-Mobile) by automatically rewriting macOS IP packet TTL to 65.
+   - Directly configures Android 5G modem buffers via ADB to maximize bandwidth.
+
+6. Direct USB Cable Transfers & Remote Phone File Explorer
+   - Pushes files from computer directly into Android storage directories
+     (/sdcard/Download, /sdcard/DCIM, /sdcard/Music).
+   - Explores mobile phone internal directories remotely from the web dashboard
+     and pulls photos, videos, and downloads directly into the Mac Inbox.
+
+7. FlashDrop AI (Gemini RAG Assistant)
+   - Indexes received multi-format documents: PDF, DOCX, PPTX, XLSX, TXT, CSV,
+     JSON, Markdown, and 20+ programming language source files.
+   - Stores chunk embeddings locally in an embedded SQLite vector store
+     (flashdrop_rag.db) with cosine-similarity matching.
+   - Interfaces with Google Gemini (gemini-3.5-flash-lite / pro) to provide
+     accurate, cited document synthesis and Q&A.
+
+8. Multi-File Export & Compression
+   - In-memory ZIP archive generation for selected inbox or outbox files.
+   - Custom pure-Python PDF generator that merges images (JPEG) and text
+     documents into paginated PDF dossiers without third-party C dependencies.
+
+9. Global Cloudflare Quick Tunnels
+   - Instant public HTTPS link creation via Cloudflare edge routing.
+   - Allows file sharing between desktop and mobile across different networks
+     or mobile cellular data with trusted SSL certificates.
+
+================================================================================
+3. TECHNICAL STACK & DEPENDENCIES
+================================================================================
+Backend & Server Architecture:
+  - Python 3.9 - 3.12+
+  - Flask (2.x / 3.x): Lightweight Web framework and REST API server
+  - Gunicorn: Production WSGI server support (Procfile / render.yaml)
+  - pyOpenSSL: Cryptographic library for TLS/SSL communication
+  - SQLite3: Embedded vector database storage for RAG embeddings
+
+Hardware & System Utilities:
+  - Android Debug Bridge (ADB): Android device communication, file I/O, inputs
+  - scrcpy (Genymobile): High-performance screen mirroring client
+  - TetherKit: macOS kernel network extension for virtual Ethernet (feth0)
+  - networksetup & sysctl: macOS low-level kernel and network proxy manipulation
+  - usbmuxd & libimobiledevice: iOS / iPhone USB communication daemon
+
+AI & Document Parsers:
+  - google-genai: Official Google Gemini Python SDK
+  - pypdf: PDF document parsing and text extraction
+  - python-docx: Microsoft Word document extraction
+  - python-pptx: Microsoft PowerPoint slide parsing
+  - openpyxl: Microsoft Excel spreadsheet parsing
+
+Frontend & User Interface:
+  - HTML5 & CSS3: Glassmorphic dark theme, responsive flex/grid layouts
+  - Vanilla JavaScript (ES6+): Single-page state manager, polling loops, canvas
+  - No external JS frameworks (Zero React/Vue overhead, 100% self-contained)
+
+================================================================================
+4. HIGH-LEVEL SYSTEM ARCHITECTURE & DATA FLOWS
+================================================================================
+
+A. P2P High-Speed Binary File Streaming Flow:
+--------------------------------------------------------------------------------
+[ Sender Web UI ] ──(Upload)──> [ Flask API :5001 ] ──> [ data/outbox ]
+                                                              │
+                                                   (Read 16MB Chunks)
+                                                              │
+                                                              ▼
+                                                   [ TCPSender Socket ]
+                                                              │
+                                            (Direct TCP Stream on Port 9009)
+                                            (8MB Socket Buffers / TCP_NODELAY)
+                                                              │
+                                                              ▼
+                                                   [ TCPReceiverServer ]
+                                                              │
+                                                   (Stream to Disk)
+                                                              │
+                                                              ▼
+[ Receiver Web UI ] <──(Poll Progress)── [ data/inbox ] <─────┘
+
+B. Wired USB Internet & Carrier Bypass Flow:
+--------------------------------------------------------------------------------
+[ Mobile Phone (5G/4G Data) ]
+          │  (USB-C / Lightning Cable)
+          ▼
+   [ Mac USB Port ]
+          │
+   [ Low-Level Tuning ] ──> 1. sysctl: net.inet.ip.ttl = 65 (Carrier Bypass)
+          │                 2. sysctl: kern.ipc.maxsockbuf = 16MB (TCP Window)
+          │                 3. ifconfig: feth0 mtu = 1400 (Prevent Frag)
+          │                 4. adb: net.tcp.buffersize.5g = 8MB (Modem Tuning)
+          ▼
+[ TetherKit Driver / feth0 ] ──> Virtual Ethernet Network Interface
+          │
+          ▼
+[ macOS Network Stack ] ───────> All Mac Apps, Browsers & Terminal Commands
+                                 (Unthrottled 5G Speeds, 4-15ms Latency)
+
+C. FlashDrop AI (Gemini RAG) Document Intelligence Pipeline:
+--------------------------------------------------------------------------------
+[ Received Document (data/inbox) ]
+          │
+          ▼
+[ Document Parser ] ──> Text Extraction (pypdf, python-docx, openpyxl, etc.)
+          │
+          ▼
+[ Chunker Engine ] ───> 1000-character chunks with 200-character overlaps
+          │
+          ▼
+[ Google Gemini Embedder ] ──> gemini-embedding-001 (768-dim vectors)
+          │
+          ▼
+[ SQLite Vector DB ] ────────> flashdrop_rag.db (chunks + embeddings)
+          │
+    (User Question)
+          ▼
+[ Cosine Similarity Search ] ─> Top-k relevant chunk retrieval
+          │
+          ▼
+[ Google Gemini Chat ] ───────> gemini-3.5-flash-lite / pro synthesis
+          │
+          ▼
+[ Interactive UI Chat View ] <─ Answer with explicit document source citations
+
+================================================================================
+5. COMPLETE REPOSITORY & FILE STRUCTURE
+================================================================================
+FlashDrop-main/
+│
+├── app.py                      # Core Flask web server, REST API & routing
+├── flashdrop.sh                # Main executable launcher for macOS/Linux
+├── flashdrop                   # Convenient symlink/alias to flashdrop.sh
+├── optimize_network.sh         # Kernel network tuner & carrier throttle bypass
+├── cloudflare.sh               # Cloudflare Tunnel automated public HTTPS launcher
+├── cloudfare.sh                # Alternative alias script for Cloudflare launcher
+├── requirements.txt            # Python runtime package dependencies
+├── Procfile                    # Production cloud deployment (Render/Railway/Heroku)
+├── render.yaml                 # Render cloud infrastructure blueprint
+├── README.md                   # Comprehensive Markdown documentation
+├── ENHANCEMENTS.md             # Modern UI styling and UX enhancement notes
+├── SPEED_OPTIMIZATION.md       # Technical explanation of 16MB socket tuning
+├── FIXES_SUMMARY.md            # Transfer timeout & notification cleanup log
+├── DEPLOYMENT_GUIDE.md         # Production deployment and VPS configuration guide
+│
+├── p2p/                        # FlashDrop Core Engineering Package
+│   ├── __init__.py             # Package initializer
+│   ├── config.py               # Dynamic ports, storage directories, constants
+│   ├── network.py              # Interface detection & local IP resolution
+│   ├── transfer_manager.py     # Binary socket streaming engine & progress tracker
+│   ├── tcp_server.py           # Background raw TCP socket server (port 9009)
+│   ├── usb_manager.py          # ADB, scrcpy, TetherKit & iOS hardware manager
+│   ├── rag_engine.py           # SQLite vector store & Google Gemini RAG assistant
+│   ├── exporter.py             # Pure-Python PDF builder & in-memory ZIP archiver
+│   └── assets/                 # Android proxy binaries and compiled bytecode
+│       ├── FlashDropProxy.java # Android reverse-tethering proxy source code
+│       ├── flashdrop_proxy.jar # Compiled JAR package
+│       ├── flashdrop_proxy.dex # Dalvik Executable bytecode
+│       └── classes.dex         # Primary Dalvik Executable for app_process
+│
+├── static/                     # Frontend Static Web Assets
+│   ├── app.js                  # Frontend logic, state management, socket polling
+│   ├── styles.css              # Glassmorphic dark styling, animations, layouts
+│   ├── logo.png                # High-resolution brand logo
+│   ├── favicon.png             # Application favicon image
+│   └── favicon.ico             # Standard browser favicon
+│
+├── templates/                  # Frontend HTML Templates
+│   ├── index.html              # Primary dashboard (Device Connect, Inbox, Outbox, scrcpy)
+│   └── info_page.html          # Shared template for Features, About, and Contact pages
+│
+└── data/                       # Local Runtime Data Directories (Auto-created)
+    ├── inbox/                  # Incoming files received from peers
+    ├── outbox/                 # Outgoing files staged for transmission
+    ├── tmp/                    # Temporary chunk staging directory
+    ├── rag_db/                 # Embedded SQLite vector store (flashdrop_rag.db)
+    └── rag_config.json         # Persisted Gemini AI configuration & API keys
+
+================================================================================
+6. IN-DEPTH MODULE BREAKDOWN
+================================================================================
+
+--------------------------------------------------------------------------------
+6.1. app.py (Main Application Controller)
+--------------------------------------------------------------------------------
+- Primary entry point for the Flask web application.
+- Sets `app.config['MAX_CONTENT_LENGTH'] = None` to support arbitrary file sizes
+  (multi-gigabyte video files, disk images, archives).
+- Houses process lifecycle watchdogs:
+  * `graceful_shutdown()`: Cleans up temporary files, safely stops TCP socket
+    servers, disconnects active USB tethers, and restores macOS network proxies.
+  * `start_terminal_watchdog()`: A background daemon monitoring terminal exit
+    or shell window closure, guaranteeing that orphan processes do not lock
+    ports or leave proxy settings altered.
+  * `start_timely_cleanup_worker()`: Periodically cleans up expired temporary
+    staging artifacts.
+- Implements comprehensive REST APIs for:
+  * Device discovery and reciprocal connection handshakes.
+  * Outbox staging and high-speed TCP socket dispatch.
+  * Real-time transfer monitoring for both sender and receiver.
+  * Hardware ADB USB pushes, pulls, and remote mobile directory browsing.
+  * Screen mirroring lifecycle, touch events, pattern/PIN device unlocks.
+  * Gemini RAG document indexing and conversational queries.
+
+--------------------------------------------------------------------------------
+6.2. p2p/config.py (Runtime Configuration & Port Auto-Reclaim)
+--------------------------------------------------------------------------------
+- Defines critical socket constants:
+  * `CHUNK_SIZE = 16 * 1024 * 1024` (16 MB optimal streaming unit)
+  * `MAX_WORKERS = 1` (Single sequential stream per socket to prevent locks)
+  * `SOCKET_BUFFER_SIZE = 8 * 1024 * 1024` (8 MB kernel socket buffer)
+  * `TRANSFER_TIMEOUT = 300` (5 minutes to handle huge transfers)
+- Implements `free_stale_flashdrop_process(port)`:
+  * Inspects system sockets using `lsof` and `ps`. If an earlier FlashDrop
+    instance crashed or was terminated abruptly, it gracefully reclaims the port.
+- Implements `find_free_port(start_port)`:
+  * Automatically scans for open ports starting at 5000. If macOS AirPlay
+    Receiver holds port 5000, FlashDrop seamlessly binds to port 5001.
+
+--------------------------------------------------------------------------------
+6.3. p2p/transfer_manager.py (Sequential Socket Streaming Engine)
+--------------------------------------------------------------------------------
+- Orchestrates high-speed file transfers between connected peers.
+- Uses strict framing protocol:
+  * Control Channel: Newline-delimited JSON messages (`_send_json_line`,
+    `_recv_json_line`) containing file metadata, file size, checksum, and pin.
+  * Data Channel: 8-byte binary chunk header (4-byte unsigned int chunk index +
+    4-byte unsigned int chunk length) followed immediately by raw payload bytes.
+- Sequential Architecture:
+  * Reads 16 MB directly from the source disk file and writes directly to the
+    TCP socket using `conn.sendall()`.
+  * Computes real-time moving averages for transfer speed (MB/s) and estimated
+    time of completion (ETA).
+- Bidirectional Progress Tracking:
+  * Maintains thread-safe dictionaries for `transfers` (sender-side) and
+    `receiving_transfers` (receiver-side), exposed via `/api/transfers` and
+    `/api/receiving`.
+
+--------------------------------------------------------------------------------
+6.4. p2p/tcp_server.py (Dedicated Raw Binary TCP Socket Server)
+--------------------------------------------------------------------------------
+- Runs independently from the Flask HTTP server on background port 9009.
+- Configures TCP sockets with `SO_REUSEADDR`, `TCP_NODELAY` (disabling Nagle's
+  algorithm for minimal latency), and 8 MB `SO_RCVBUF` / `SO_SNDBUF`.
+- Spawns lightweight daemon worker threads per client connection to handle
+  incoming file streams directly into `data/inbox`.
+
+--------------------------------------------------------------------------------
+6.5. p2p/usb_manager.py (Hardware, ADB, Tethering & Mirroring Controller)
+--------------------------------------------------------------------------------
+- A 2,800+ line controller interfacing between FlashDrop and mobile hardware.
+- ADB & Device Management:
+  * Auto-discovers local ADB binaries across Homebrew, system paths, and
+    Android SDK directories.
+  * Queries connected Android devices, parses model names, battery levels,
+    and connection states.
+- Native scrcpy Screen Mirroring:
+  * Launches scrcpy with optimal arguments: `--max-fps=60`, `--video-bit-rate=16M`,
+    `--stay-awake`, and `--window-title`.
+  * Supports both USB mode and Wireless mode (switching ADB to port 5555).
+- Stealth Screen-Off Control:
+  * Controls the physical display state via scrcpy's `--turn-screen-off` flag
+    or ADB shell power commands, keeping the phone display dark while active.
+- Pattern & PIN Unlock Workaround:
+  * Injects `input swipe` coordinates representing the 3x3 pattern matrix or
+    `input text` for PINs, bypassing Android's `FLAG_SECURE` black screen.
+- Wired USB Mobile Internet (Tethering):
+  * Manages the macOS TetherKit driver extension (`feth0`).
+  * Adjusts macOS network service order to prioritize USB Ethernet over Wi-Fi.
+  * Deploys an internal fallback proxy bridge using `FlashDropProxy.java`
+    executed via Android's native `app_process` runner.
+
+--------------------------------------------------------------------------------
+6.6. p2p/network.py (Network Discovery & Interface Resolution)
+--------------------------------------------------------------------------------
+- Discovers and ranks all active network interfaces (Wi-Fi, Ethernet, USB
+  tether, iPhone personal hotspot).
+- Detects the machine's primary local IP address across macOS, Linux, and Windows.
+- Distinguishes high-speed direct peer interfaces (e.g. `172.20.10.x` for iOS USB)
+  from standard local wireless interfaces.
+
+--------------------------------------------------------------------------------
+6.7. p2p/rag_engine.py (Gemini Retrieval-Augmented Generation)
+--------------------------------------------------------------------------------
+- Provides zero-cloud local vector indexing and AI document conversation.
+- Document Parsers:
+  * PDFs: Extracted via `pypdf`.
+  * Word Documents: Extracted via `python-docx`.
+  * PowerPoint Presentations: Extracted via `python-pptx`.
+  * Excel Sheets: Parsed via `openpyxl`.
+  * Code & Text: Handled via universal UTF-8 stream decoding.
+- Chunker & Vector Store:
+  * Generates 1,000-character segments with 200-character sliding windows.
+  * Computes 768-dimensional vector embeddings using Google's
+    `gemini-embedding-001` model.
+  * Stores embeddings in SQLite (`flashdrop_rag.db`) with custom pure-Python
+    cosine-similarity math.
+- Inference Engine:
+  * Uses Google's `gemini-3.5-flash-lite` (or user-selected Gemini model) to
+    synthesize answers with strict references to indexed document segments.
+
+--------------------------------------------------------------------------------
+6.8. p2p/exporter.py (In-Memory ZIP & Pure-Python PDF Builder)
+--------------------------------------------------------------------------------
+- ZIP Exporter: Generates compressed in-memory ZIP archives on the fly with
+  automatic deduplication of identical filenames.
+- PDF Builder: An independent, pure-Python binary PDF generator. It parses
+  JPEG dimension markers and text streams, compiling multi-page PDF documents
+  without requiring external PDF engines or system libraries.
+
+--------------------------------------------------------------------------------
+6.9. Shell Automation Scripts
+--------------------------------------------------------------------------------
+- flashdrop.sh (or ./flashdrop):
+  * Primary macOS/Linux launcher. Automatically detects virtual environments,
+    loads `.env` secrets, cleans up stale processes on ports 5001/9009, restores
+    system network proxies on exit, and starts the FlashDrop server.
+- optimize_network.sh:
+  * Kernel-level speed booster for macOS. Sets `net.inet.ip.ttl = 65`, increases
+    TCP socket windows to 16 MB, aligns interface MTU to 1400, flushes DNS caches,
+    and programs 8 MB modem buffers into connected Android devices via ADB.
+- cloudflare.sh (or ./cloudfare.sh):
+  * Automates Cloudflare quick tunnel setup. Starts FlashDrop in the background
+    if not running, launches `cloudflared tunnel --url http://localhost:5001`,
+    and extracts the public HTTPS URL for global remote access.
+
+--------------------------------------------------------------------------------
+6.10. Android Proxy Assets (p2p/assets/)
+--------------------------------------------------------------------------------
+- FlashDropProxy.java:
+  * A lightweight Java socket bridge designed to run directly inside Android's
+    runtime via `app_process`.
+  * Bridges incoming TCP connections on Android back to Mac over ADB reverse
+    tunnels, providing reliable internet routing even when Android's native
+    USB tethering toggle is restricted.
+- flashdrop_proxy.dex & classes.dex:
+  * Pre-compiled Dalvik Executable bytecode pushed dynamically to `/data/local/tmp`
+    on connected phones.
+
+================================================================================
+7. NETWORK & PERFORMANCE ENGINEERING BREAKTHROUGHS
+================================================================================
+
+7.1. Sequential 16MB Chunk Streaming vs. False Parallelism
+--------------------------------------------------------------------------------
+Previous architectures attempted to use 8 worker threads writing concurrently
+to a single TCP socket with 4 MB chunks. This caused severe thread contention,
+kernel lock overhead, and packet interleaving, capping transfers at 100-200 MB/s.
+
+FlashDrop replaced this with a single-worker, sequential streaming architecture:
+- Chunk size increased from 4 MB to 16 MB, reducing system-call overhead by 75%.
+- Single-thread ownership of the TCP socket eliminated all mutex locks.
+- Result: Transfers jump to 500–600+ MB/s, saturating local hardware limits.
+
+7.2. 8MB Kernel TCP Window & Socket Buffer Optimization
+--------------------------------------------------------------------------------
+Standard OS sockets allocate default buffers of 64 KB to 256 KB. On gigabit
+local connections, buffers fill up almost instantly, forcing the sender into
+TCP window stall. FlashDrop explicitly requests 8 MB socket send/receive
+buffers (`SO_SNDBUF` / `SO_RCVBUF`) and enables `TCP_NODELAY`, allowing continuous
+binary throughput without ACK pauses.
+
+7.3. Carrier Hotspot Throttle Bypass (TTL = 65 Trick)
+--------------------------------------------------------------------------------
+Mobile carriers (Jio, Airtel, T-Mobile, Vodafone, AT&) inspect the Time-To-Live
+(TTL) byte in IP packet headers to detect whether data originates from the
+phone or a tethered computer.
+- Packets generated by Android normally have TTL = 64.
+- Tethered computer packets start at TTL = 64, decrement to TTL = 63 when passing
+  through the phone, triggering carrier hotspot speed throttles.
+- FlashDrop's `optimize_network.sh` configures macOS kernel: `net.inet.ip.ttl = 65`.
+- As packets pass through the Android phone hop, TTL decrements from 65 to 64.
+- Carrier cell towers receive packets with TTL = 64, treating all tethered Mac
+  traffic as native unthrottled phone data!
+
+7.4. Cellular MTU 1400 Alignment & Modem Buffer Tuning
+--------------------------------------------------------------------------------
+Ethernet defaults to an MTU of 1500 bytes. However, mobile carrier cellular
+tunnels (GTP/IPsec) use encapsulation headers that reduce available MTU to ~1400.
+When computers send 1500-byte packets, mobile modems are forced to fragment them,
+causing packet loss and latency spikes. FlashDrop aligns `feth0` MTU to 1400 and
+programs 8 MB buffers into Android's 5G modem properties via ADB.
+
+7.5. AirPlay Port Conflict Auto-Detection
+--------------------------------------------------------------------------------
+Starting in macOS Monterey, Apple's AirPlay Receiver daemon binds to port 5000.
+Instead of failing with `Address already in use`, FlashDrop inspects port
+availability dynamically. If port 5000 is occupied, it automatically shifts to
+port 5001 and cleans up any orphan FlashDrop processes.
+
+7.6. Android FLAG_SECURE Bypass (Canvas Pattern & PIN Unlock)
+--------------------------------------------------------------------------------
+Android applications and lockscreens enforce `FLAG_SECURE`, turning scrcpy's
+remote video stream completely black when entering PINs or patterns.
+FlashDrop provides an on-screen HTML5 3x3 pattern canvas and PIN input in the
+web UI. When drawn by the user, FlashDrop calculates normalized screen coordinates
+and dispatches `adb shell input swipe` or `input text` commands, unlocking the
+phone and restoring the live 60 FPS video feed immediately.
+
+================================================================================
+8. SYSTEM REQUIREMENTS & PREREQUISITES
+================================================================================
+Supported Operating Systems:
+- macOS: Monterey (12.0), Ventura (13.0), Sonoma (14.0), Sequoia (15.0+) on
+  Apple Silicon (M1/M2/M3/M4) or Intel Core processors.
+- Windows: Windows 10 / Windows 11 (64-bit).
+- Linux: Ubuntu 20.04+, Debian 11+, Fedora 36+, Arch Linux.
+
+Hardware Prerequisites:
+- USB Cable: High-speed USB-C to USB-C or USB-A to USB-C cable (for wired transfers).
+- Mobile Devices:
+  * Android: Android 8.0 Oreo or higher with "USB Debugging" enabled.
+  * iOS: iPhone running iOS 12.0+ with Personal Hotspot capability.
+
+System Tools:
+- Python 3.9, 3.10, 3.11, or 3.12.
+- ADB & scrcpy:
+  * macOS: `brew install android-platform-tools scrcpy`
+  * Windows: `choco install scrcpy` & download Android SDK Platform-Tools
+  * Linux: `sudo apt install adb scrcpy`
+- TetherKit (macOS only, for USB internet):
+  * `brew install XiaoMiku01/tap/tetherkit`
+- Cloudflared (optional, for remote global links):
+  * `brew install cloudflared`
+
+================================================================================
+9. STEP-BY-STEP INSTALLATION & RUNTIME GUIDE
+================================================================================
+1. Clone the repository:
+   git clone https://github.com/PranavSharma1008/FlashDrop.git
+   cd FlashDrop
+
+2. Create and activate a Python virtual environment:
+   python3 -m venv .venv
+   source .venv/bin/activate       # On Windows: .venv\Scripts\activate
+
+3. Install dependencies:
+   pip install --upgrade pip
+   pip install -r requirements.txt
+
+4. Configure Gemini API key (optional, for FlashDrop AI):
+   echo "GEMINI_API_KEY=your_gemini_key_here" > .env
+
+5. Prepare Mobile Devices:
+   - Android: Settings > About Phone > Tap "Build Number" 7 times. Go to
+     Developer Options > Enable "USB Debugging". Connect cable and tap "Allow".
+   - iPhone: Connect cable, tap "Trust This Computer", and enable Personal Hotspot.
+
+6. Launch FlashDrop:
+   - Local Mode (with auto-optimization):
+     ./flashdrop
+     (Access at http://localhost:5001)
+   - Global Internet Mode (Cloudflare Tunnel):
+     ./cloudflare.sh
+     (Access via the printed https://*.trycloudflare.com URL)
+
+================================================================================
+10. USER WORKFLOWS & OPERATIONAL MODES
+================================================================================
+
+10.1. Wireless P2P File Transfer (LAN / Wi-Fi)
+--------------------------------------------------------------------------------
+1. Launch FlashDrop on Sender and Receiver machines.
+2. Note the Receiver's IP displayed on their dashboard (e.g. 192.168.1.50).
+3. On Sender machine, enter Receiver's IP in the "Device Connection" card and click "Connect".
+4. Drag files into the "Sender Outbox" dropzone.
+5. Select files and click "⚡ Send Selected Files" (or press Enter).
+6. Files stream directly over TCP port 9009 into the Receiver's Inbox.
+
+10.2. Direct USB Cable Transfer & Remote Phone File Explorer
+--------------------------------------------------------------------------------
+1. Connect Android phone to computer via USB cable.
+2. Switch mode to "🔌 USB Cable (Direct)".
+3. To Push: Select destination folder (/sdcard/Download, /sdcard/DCIM) and click
+   "⚡ Push Selected Files to Phone".
+4. To Pull: Click "📂 Browse & Import from Phone", navigate folders on the phone,
+   select photos or documents, and pull them into the Mac Inbox.
+
+10.3. 60 FPS Screen Mirroring (Wired USB Mode)
+--------------------------------------------------------------------------------
+1. Connect Android phone via USB cable with USB Debugging enabled.
+2. In the "🔌 Wired USB (scrcpy / 60 FPS)" tab, select your phone.
+3. Click "⚡ Launch scrcpy (60 FPS Window)".
+4. A native window appears with full mouse, keyboard, and audio streaming.
+
+10.4. Wireless 60 FPS Screen Mirroring (ADB Port 5555 Mode)
+--------------------------------------------------------------------------------
+1. Connect phone and computer to the same Wi-Fi or phone hotspot.
+2. Plug phone into computer via USB cable once.
+3. In the "📶 Wireless" tab, click "⚡ Switch ADB to Port 5555".
+4. Unplug the USB cable.
+5. Click "🔍 Auto-Detect Phone IP" -> "🔗 Connect Wi-Fi" -> "🚀 Mirror Wirelessly".
+
+10.5. Stealth Screen-Off Control Mode
+--------------------------------------------------------------------------------
+1. Start screen mirroring.
+2. In the Screen Remote Controls bar, click "🕶️ Screen Off (Mac Only)".
+3. The physical phone screen turns completely black and cool, while fluid
+   60 FPS control continues uninterrupted inside the computer window.
+4. Click "💡 Screen On" whenever you wish to wake the physical display.
+
+10.6. On-Screen Pattern & PIN Unlock
+--------------------------------------------------------------------------------
+1. When Android's lockscreen shows a black screen due to FLAG_SECURE:
+2. Click "🔓 Pattern / PIN Unlock" in the remote controls bar.
+3. Draw your 3x3 pattern on the canvas or enter your numeric PIN.
+4. Click "Unlock Device". Input events are injected via ADB, unlocking the phone.
+
+10.7. Wired USB Mobile Internet (TetherKit 5G/4G on macOS)
+--------------------------------------------------------------------------------
+1. Ensure TetherKit is installed and approved in macOS Privacy & Security.
+2. Plug phone into Mac via USB cable.
+3. Turn on "Use Wired Ethernet Service" on the dashboard.
+4. Click "⚡ Connect Mobile Internet (USB)".
+5. Mac Wi-Fi can now be turned completely OFF; all apps route through unthrottled 5G.
+
+10.8. FlashDrop AI Assistant (RAG Document Q&A)
+--------------------------------------------------------------------------------
+1. Ensure GEMINI_API_KEY is configured.
+2. In the Received Files list, click "⚡ Ask AI" next to any document.
+3. The file is indexed into flashdrop_rag.db with vector embeddings.
+4. Ask questions in natural language and receive answers with source citations.
+
+10.9. Global Public Internet Mode (Cloudflare Tunnel)
+--------------------------------------------------------------------------------
+1. Run `./cloudflare.sh` in Terminal.
+2. A secure public HTTPS URL is displayed (e.g. https://xyz.trycloudflare.com).
+3. Open this URL on any device across cellular data (5G/4G) or different Wi-Fi
+   networks to access files remotely with trusted SSL.
+
+================================================================================
+11. COMPLETE REST API ENDPOINT REFERENCE
+================================================================================
+
+Device & Network Endpoints:
+  GET    /api/local-info              Returns host IP, ports, and storage stats
+  GET    /api/network/detected-clients Returns active network clients
+  POST   /api/settings                Updates PIN and auto-delete settings
+  POST   /api/connect                 Initiates connection handshake with peer
+  POST   /api/reciprocal-connect      Handles incoming reverse connection handshake
+  POST   /api/network/optimize        Executes kernel socket and TTL optimizations
+
+File & Queue Management:
+  POST   /api/upload                  Uploads files to sender outbox
+  POST   /api/upload-to-inbox         Uploads files directly to receiver inbox
+  POST   /api/transfer-to-inbox       Transfers staged outbox files into inbox
+  POST   /api/generate-test-file      Generates dummy benchmark test files
+  GET    /api/outbox                  Lists staged outbox files
+  DELETE /api/outbox/<file_id>        Deletes a specific outbox file
+  DELETE /api/outbox/all              Clears entire outbox queue
+  GET    /api/inbox                   Lists received inbox files
+  DELETE /api/inbox/<filename>        Deletes a specific received file
+  DELETE /api/inbox/all               Clears entire inbox directory
+  POST   /api/inbox/cleanup           Deletes stale/expired inbox files
+  POST   /api/purge-storage           Wipes all inbox and outbox files
+
+High-Speed Transfer Endpoints:
+  POST   /api/send                    Dispatches selected outbox files to peer
+  GET    /api/transfers               Returns status of all active transfers
+  GET    /api/transfers/<id>          Returns real-time progress for a transfer
+  POST   /api/transfers/<id>/cancel   Cancels an active transmission
+  GET    /api/receiving               Returns real-time progress on receiving end
+  GET    /download/<filename>         Streams file download from inbox
+  GET    /download-outbox/<file_id>   Streams file download from outbox
+  POST   /api/download-zip            Packages selected files into in-memory ZIP
+  POST   /api/download-pdf            Compiles selected files into multi-page PDF
+
+Hardware, ADB & Tethering Endpoints:
+  GET    /api/usb/status              Returns connected Android/iOS device list
+  POST   /api/usb/android/send        Pushes files directly to Android via ADB
+  GET    /api/usb/android/transfer-status Returns status of active ADB file push
+  POST   /api/usb/android/cancel      Cancels active ADB file transfer
+  GET    /api/usb/android/files       Lists directories and files on Android phone
+  POST   /api/usb/android/pull        Pulls selected files from phone to inbox
+  POST   /api/usb/android/reverse-tunnel Sets up ADB reverse socket tunnel
+  POST   /api/usb/android/tethering   Opens Android tethering settings screen
+  POST   /api/usb/tether/request      Initiates USB mobile internet bridge
+  POST   /api/usb/tether/disconnect   Disconnects USB mobile internet bridge
+  GET    /api/usb/tether/status       Returns tethering connection health status
+  POST   /api/usb/tether/speedtest    Measures live tethered download speed
+  GET    /api/usb/tether/tetherkit    Checks TetherKit driver installation state
+  POST   /api/usb/tether/tetherkit/launch Launches TetherKit helper app
+  POST   /api/usb/ios/send            Streams files to connected iPhone
+  GET    /api/usb/ios/network         Detects iPhone USB hotspot IP (172.20.10.x)
+
+Screen Mirroring & Device Control Endpoints:
+  GET    /api/screen-mirror/status    Returns active scrcpy process status
+  POST   /api/screen-mirror/launch    Launches scrcpy (Wired or Wireless mode)
+  POST   /api/screen-mirror/android/wake Sends wake-up power event to phone
+  POST   /api/screen-mirror/android/lock Sends sleep power event to phone
+  POST   /api/screen-mirror/android/unlock Injects pattern or PIN unlock gestures
+  POST   /api/screen-mirror/android/screen-power Toggles physical screen ON/OFF
+  POST   /api/screen-mirror/android/pair Pairs Android 11+ wireless debugging
+
+FlashDrop AI (RAG Assistant) Endpoints:
+  GET    /api/rag/status              Returns vector DB stats & API configuration
+  POST   /api/rag/config              Updates Gemini API key and model selection
+  POST   /api/rag/index               Indexes document chunks and vector embeddings
+  POST   /api/rag/ask                 Queries Gemini RAG engine with user question
+  DELETE /api/rag/file/<file_id>      Removes file embeddings from vector store
+
+================================================================================
+12. TROUBLESHOOTING & FREQUENTLY ASKED QUESTIONS (FAQ)
+================================================================================
+Q1: Android device shows "unauthorized" in the USB list.
+A: Unlock your phone, reconnect the cable, and check the display for the prompt:
+   "Allow USB debugging?". Check "Always allow from this computer" and tap Allow.
+
+Q2: scrcpy opens with a black screen on the phone display.
+A: Android's FLAG_SECURE censors password and pattern screens on remote video
+   feeds. Click "🔓 Pattern / PIN Unlock" in the dashboard, enter your pattern
+   or PIN, and click Unlock. Once unlocked, the 60 FPS stream displays normally.
+
+Q3: "USB Tethering" switch is grayed out on Android when plugged into Mac.
+A: macOS lacks native RNDIS drivers, so Android disables the switch. Use FlashDrop's
+   TetherKit integration or its built-in zero-driver ADB proxy bridge. In Developer
+   Options, set "Default USB configuration" to "USB tethering".
+
+Q4: macOS reports "No Internet Connection" with Wi-Fi turned off.
+A: Ensure TetherKit is installed (`brew install XiaoMiku01/tap/tetherkit`) and its
+   System Extension is permitted in System Settings > Privacy & Security.
+
+Q5: Browser shows `Bad request syntax ('\x16\x03\x01...')` on port 5001.
+A: `\x16\x03\x01` is the signature of an HTTPS handshake sent to an HTTP server.
+   Type `http://localhost:5001` (with http://, NOT https://), or launch
+   `./cloudflare.sh` to obtain a genuine public HTTPS certificate.
+
+Q6: Port 5000 is occupied by macOS AirPlay.
+A: FlashDrop automatically detects this conflict and binds safely to port 5001.
+
+Q7: Large files (200MB+) fail or time out mid-transfer.
+A: FlashDrop has an extended 300-second (5 minute) socket timeout and 16 MB chunk
+   streaming, ensuring multi-gigabyte transfers complete smoothly without timeouts.
+
+================================================================================
+13. SUMMARY & FUTURE ROADMAP
+================================================================================
+FlashDrop redefines local device connectivity by uniting ultra-fast binary P2P
+file sharing, low-latency 60 FPS screen mirroring, carrier-unthrottled wired USB
+internet tethering, and local Gemini AI document intelligence into a single,
+self-contained, private platform.
+
+Planned Enhancements:
+- Native WebRTC DataChannel fallback for zero-install direct browser-to-browser
+  P2P transfers across firewalled networks.
+- Full two-way audio streaming for wireless screen mirroring on Linux and Windows.
+- Local ONNX / GGUF embedding models for 100% offline document RAG without API keys.
+- Native desktop system tray applications for macOS, Windows, and Linux.
+
+================================================================================
+End of FlashDrop Overview Specification Document
+Generated for FlashDrop Codebase Reference
+================================================================================

@@ -1095,10 +1095,11 @@ def usb_ios_network():
 @app.get("/api/screen-mirror/status")
 def screen_mirror_status():
     """Returns availability of screen mirror tools (scrcpy, devices, adb)."""
-    android_devs = usb_manager.get_android_devices()
+    android_devs = usb_manager.get_android_devices(include_all=True)
     ios_devs = usb_manager.get_ios_devices()
     usb_android = [d for d in android_devs if d.get("connection_type") == "usb"]
     wifi_android = [d for d in android_devs if d.get("connection_type") == "wifi"]
+    net_info = usb_manager.detect_network_mode()
     return jsonify({
         "ok": True,
         "scrcpy_available": usb_manager.is_scrcpy_available(),
@@ -1108,8 +1109,27 @@ def screen_mirror_status():
         "wifi_android_devices": wifi_android,
         "has_android": len(android_devs) > 0,
         "has_usb_android": len(usb_android) > 0,
+        "has_wifi_android": len(wifi_android) > 0,
         "has_ios": len(ios_devs) > 0,
+        "network_info": net_info,
+        "is_hotspot": net_info.get("is_hotspot", False),
+        "gateway_ip": net_info.get("gateway_ip", ""),
     })
+
+
+@app.get("/api/screen-mirror/android/discover")
+def screen_mirror_android_discover():
+    """Discovers Android phones on local Wi-Fi, phone hotspot, or paired USB for wireless mirroring."""
+    valid_clients = []
+    now = time.time()
+    mac_ip = get_local_ip()
+    all_mac_ips = set(get_all_local_ips() + [mac_ip, "127.0.0.1"])
+    for ip, data in list(RECENT_MOBILE_CLIENTS.items()):
+        if now - data.get("last_seen", 0) < 600 and ip not in all_mac_ips:
+            valid_clients.append(data)
+
+    res = usb_manager.discover_wireless_candidates(recent_clients=valid_clients)
+    return jsonify(res)
 
 
 @app.post("/api/screen-mirror/launch")

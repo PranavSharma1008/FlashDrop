@@ -5185,56 +5185,14 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // --- Android Mode Tabs (Wired vs Wireless) ---
-  const mirrorAndroidTabWired = byId("mirrorAndroidTabWired");
-  const mirrorAndroidTabWireless = byId("mirrorAndroidTabWireless");
+  // --- Android Wired Screen Mirroring ---
   const mirrorAndroidWiredPanel = byId("mirrorAndroidWiredPanel");
-  const mirrorAndroidWirelessPanel = byId("mirrorAndroidWirelessPanel");
   const launchAndroidScrcpyBtn = byId("launchAndroidScrcpyBtn");
   const toggleAndroidWebMirrorBtn = byId("toggleAndroidWebMirrorBtn");
   const closeAndroidWebMirrorBtn = byId("closeAndroidWebMirrorBtn");
   const androidWebMirrorBox = byId("androidWebMirrorBox");
   const androidWebMirrorImg = byId("androidWebMirrorImg");
   const androidWiredStatusMsg = byId("androidWiredStatusMsg");
-
-  const enableWirelessAdbBtn = byId("enableWirelessAdbBtn");
-  const connectAndroidWirelessBtn = byId("connectAndroidWirelessBtn");
-  const launchWirelessScrcpyBtn = byId("launchWirelessScrcpyBtn");
-  const androidWirelessIpInput = byId("androidWirelessIpInput");
-  const androidWirelessStatusMsg = byId("androidWirelessStatusMsg");
-
-  function switchAndroidMirrorTab(mode) {
-    if (mode === "wired") {
-      mirrorAndroidTabWired?.classList.add("active");
-      mirrorAndroidTabWireless?.classList.remove("active");
-      mirrorAndroidWiredPanel?.classList.add("active");
-      mirrorAndroidWiredPanel?.classList.remove("hidden");
-      mirrorAndroidWirelessPanel?.classList.remove("active");
-      mirrorAndroidWirelessPanel?.classList.add("hidden");
-    } else {
-      mirrorAndroidTabWireless?.classList.add("active");
-      mirrorAndroidTabWired?.classList.remove("active");
-      mirrorAndroidWirelessPanel?.classList.add("active");
-      mirrorAndroidWirelessPanel?.classList.remove("hidden");
-      mirrorAndroidWiredPanel?.classList.remove("active");
-      mirrorAndroidWiredPanel?.classList.add("hidden");
-    }
-  }
-
-  if (mirrorAndroidTabWired) {
-    mirrorAndroidTabWired.addEventListener("click", () => {
-      switchAndroidMirrorTab("wired");
-      fetchWiredDevices();
-    });
-  }
-  if (mirrorAndroidTabWireless) {
-    mirrorAndroidTabWireless.addEventListener("click", () => {
-      switchAndroidMirrorTab("wireless");
-      if (typeof discoverWirelessDevices === "function") {
-        discoverWirelessDevices(false);
-      }
-    });
-  }
 
   // General Screen Mirror Launch helper
   async function launchScreenMirror(params, btnElement, statusElement) {
@@ -5256,11 +5214,6 @@ window.addEventListener("DOMContentLoaded", () => {
         if (statusElement) {
           statusElement.textContent = `✅ ${data.message}`;
           statusElement.classList.remove("hidden");
-        }
-        if (data.phone_ip && androidWirelessIpInput) {
-          androidWirelessIpInput.value = data.phone_ip;
-          if (typeof checkAndroidIpInput === "function") checkAndroidIpInput();
-          if (typeof discoverWirelessDevices === "function") discoverWirelessDevices(false);
         }
         return data;
       } else {
@@ -5444,7 +5397,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // Initial fetch on script load & polling
   fetchWiredDevices();
   setInterval(() => {
-    if (document.visibilityState === "visible" && mirrorAndroidTabWired?.classList.contains("active")) {
+    if (document.visibilityState === "visible") {
       fetchWiredDevices();
     }
   }, 4000);
@@ -5454,10 +5407,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if (wakeAndroidPhoneBtn) {
     wakeAndroidPhoneBtn.addEventListener("click", async () => {
       setButtonLoading(wakeAndroidPhoneBtn, true);
-      const isWired = mirrorAndroidTabWired?.classList.contains("active");
-      const serial = isWired
-        ? (getSelectedWiredSerial() || undefined)
-        : (androidWirelessIpInput?.value?.trim() || undefined);
+      const serial = getSelectedWiredSerial() || undefined;
       try {
         const res = await fetch("/api/screen-mirror/android/wake", {
           method: "POST",
@@ -5752,10 +5702,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // Submit Unlock
   if (submitPatternUnlockBtn) {
     submitPatternUnlockBtn.addEventListener("click", async () => {
-      const isWired = mirrorAndroidTabWired?.classList.contains("active");
-      const serial = isWired
-        ? (getSelectedWiredSerial() || undefined)
-        : (androidWirelessIpInput?.value?.trim() || undefined);
+      const serial = getSelectedWiredSerial() || undefined;
 
       let payload = { serial };
       if (unlockMode === "pattern") {
@@ -5901,418 +5848,9 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Android: Enable Wireless ADB (Switch port 5555)
-  if (enableWirelessAdbBtn) {
-    enableWirelessAdbBtn.addEventListener("click", () => {
-      launchScreenMirror({ method: "android_tcpip" }, enableWirelessAdbBtn, androidWirelessStatusMsg);
-    });
-  }
-
-  // Android: Connect Wireless ADB via IP
-  if (connectAndroidWirelessBtn) {
-    connectAndroidWirelessBtn.addEventListener("click", () => {
-      const ip = androidWirelessIpInput?.value?.trim() || "";
-      if (!ip) {
-        Toast.error("Enter your Android phone's Wi-Fi IP address.");
-        androidWirelessIpInput?.focus();
-        return;
-      }
-      launchScreenMirror({ method: "android_connect", ip }, connectAndroidWirelessBtn, androidWirelessStatusMsg);
-    });
-  }
-
-  // Android: Launch Wireless scrcpy
-  if (launchWirelessScrcpyBtn) {
-    launchWirelessScrcpyBtn.addEventListener("click", () => {
-      const ip = androidWirelessIpInput?.value?.trim() || "";
-      const opts = getMirrorOptions();
-      launchScreenMirror(
-        {
-          method: "android_scrcpy",
-          connection_type: "wifi",
-          ip,
-          ...opts,
-        },
-        launchWirelessScrcpyBtn,
-        androidWirelessStatusMsg
-      );
-    });
-  }
-
-  // Inline Warning & Validation when user enters Mac's own IP
-  const macIpWarningMsg = byId("macIpWarningMsg");
-  function checkAndroidIpInput() {
-    const val = androidWirelessIpInput?.value?.trim() || "";
-    const hostOnly = val.split(":")[0];
-    const macIp = state.localUrl ? state.localUrl.split(":")[0] : "";
-    if (hostOnly && (hostOnly === macIp || hostOnly === "127.0.0.1" || hostOnly === "localhost")) {
-      macIpWarningMsg?.classList.remove("hidden");
-      if (connectAndroidWirelessBtn) connectAndroidWirelessBtn.disabled = true;
-    } else {
-      macIpWarningMsg?.classList.add("hidden");
-      if (connectAndroidWirelessBtn) connectAndroidWirelessBtn.disabled = false;
-    }
-  }
-
-  if (androidWirelessIpInput) {
-    androidWirelessIpInput.addEventListener("input", checkAndroidIpInput);
-  }
-
-  // ==========================================
-  // Wireless Android Discovery & Hotspot Logic
-  // ==========================================
-  const scanWirelessCandidatesBtn = byId("scanWirelessCandidatesBtn");
-  const wirelessNetworkBadge = byId("wirelessNetworkBadge");
-  const hotspotDetectedBanner = byId("hotspotDetectedBanner");
-  const hotspotGatewayBadge = byId("hotspotGatewayBadge");
-  const connectHotspotMirrorBtn = byId("connectHotspotMirrorBtn");
-  const connectedWirelessBanner = byId("connectedWirelessBanner");
-  const connectedWirelessDeviceName = byId("connectedWirelessDeviceName");
-  const quickLaunchWirelessBtn = byId("quickLaunchWirelessBtn");
-  const detectedCandidateBanner = byId("detectedCandidateBanner");
-  const detectedCandidateLabel = byId("detectedCandidateLabel");
-  const detectedCandidateSub = byId("detectedCandidateSub");
-  const connectDetectedCandidateBtn = byId("connectDetectedCandidateBtn");
-  const ipHelperNote = byId("ipHelperNote");
-
-  let _activeSuggestedIp = "";
-
-  async function discoverWirelessDevices(notify = false) {
-    try {
-      if (scanWirelessCandidatesBtn) setButtonLoading(scanWirelessCandidatesBtn, true);
-      const res = await fetch("/api/screen-mirror/android/discover");
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        if (notify) Toast.error(data.error || "Failed to discover wireless devices.");
-        return;
-      }
-
-      const netInfo = data.network_info || {};
-      const isHotspot = Boolean(netInfo.is_hotspot);
-      const gatewayIp = netInfo.gateway_ip || "";
-      const candidates = data.candidates || [];
-      const wifiDevs = data.connected_wifi_devices || [];
-      const usbDevs = data.usb_devices || [];
-      const suggestedIp = data.suggested_ip || "";
-
-      // 1. Update Network Mode Badge
-      if (wirelessNetworkBadge) {
-        if (isHotspot) {
-          wirelessNetworkBadge.textContent = "🔥 Phone Hotspot Mode";
-          wirelessNetworkBadge.className = "device-status-badge badge-active";
-        } else {
-          wirelessNetworkBadge.textContent = "📶 Local Wi-Fi Mode";
-          wirelessNetworkBadge.className = "device-status-badge badge-idle";
-        }
-      }
-
-      // 2. Case 2: Phone Hotspot Banner (Mac connected to Phone Hotspot)
-      if (isHotspot && gatewayIp) {
-        hotspotDetectedBanner?.classList.remove("hidden");
-        if (hotspotGatewayBadge) hotspotGatewayBadge.textContent = gatewayIp;
-        if (!_activeSuggestedIp) _activeSuggestedIp = gatewayIp;
-      } else {
-        hotspotDetectedBanner?.classList.add("hidden");
-      }
-
-      // 3. Case 1A: Already connected wireless ADB device
-      if (wifiDevs.length > 0) {
-        const primary = wifiDevs[0];
-        connectedWirelessBanner?.classList.remove("hidden");
-        if (connectedWirelessDeviceName) {
-          connectedWirelessDeviceName.textContent = `${primary.name || "Android"} (${primary.serial})`;
-        }
-        _activeSuggestedIp = primary.serial.split(":")[0];
-      } else {
-        connectedWirelessBanner?.classList.add("hidden");
-      }
-
-      // 4. Case 1B: Auto-detected candidate on Wi-Fi (client visitor / ARP / USB Wi-Fi IP)
-      const nonConnectedCandidate = candidates.find(c => !c.is_connected && (c.is_ready || c.type === "client_visitor" || c.type === "usb_paired"));
-      if (nonConnectedCandidate && wifiDevs.length === 0 && !isHotspot) {
-        detectedCandidateBanner?.classList.remove("hidden");
-        if (detectedCandidateLabel) detectedCandidateLabel.textContent = `📱 Found ${nonConnectedCandidate.label}: ${nonConnectedCandidate.ip}`;
-        if (detectedCandidateSub) {
-          detectedCandidateSub.textContent = nonConnectedCandidate.is_ready 
-            ? "Port 5555 is open and ready to mirror!" 
-            : "Detected on local network. Tap Connect & Mirror below.";
-        }
-        _activeSuggestedIp = nonConnectedCandidate.ip;
-      } else {
-        detectedCandidateBanner?.classList.add("hidden");
-      }
-
-      // Dynamic Header Phone IP update
-      const mirrorPhoneIpHeader = byId("mirrorPhoneIpHeader");
-      const mirrorPhoneIpSub = byId("mirrorPhoneIpSub");
-      if (mirrorPhoneIpHeader) {
-        if (wifiDevs.length > 0) {
-          mirrorPhoneIpHeader.textContent = wifiDevs[0].serial.split(":")[0];
-          mirrorPhoneIpHeader.style.color = "#10b981";
-          if (mirrorPhoneIpSub) mirrorPhoneIpSub.textContent = "(Connected Wirelessly)";
-        } else if (usbDevs.length > 0) {
-          mirrorPhoneIpHeader.textContent = usbDevs[0].name || usbDevs[0].model || "USB Phone";
-          mirrorPhoneIpHeader.style.color = "#38bdf8";
-          if (mirrorPhoneIpSub) mirrorPhoneIpSub.textContent = "(Connected via USB Cable)";
-        } else if (isHotspot && gatewayIp) {
-          mirrorPhoneIpHeader.textContent = gatewayIp;
-          mirrorPhoneIpHeader.style.color = "#fbbf24";
-          if (mirrorPhoneIpSub) mirrorPhoneIpSub.textContent = "(Phone Hotspot Gateway)";
-        } else if (nonConnectedCandidate) {
-          mirrorPhoneIpHeader.textContent = nonConnectedCandidate.ip;
-          mirrorPhoneIpHeader.style.color = "#38bdf8";
-          if (mirrorPhoneIpSub) mirrorPhoneIpSub.textContent = `(${nonConnectedCandidate.label || "Detected Phone"})`;
-        } else {
-          mirrorPhoneIpHeader.textContent = "Not Connected";
-          mirrorPhoneIpHeader.style.color = "#94a3b8";
-          if (mirrorPhoneIpSub) mirrorPhoneIpSub.textContent = "(See options below)";
-        }
-      }
-
-      // Pre-fill input if empty or previously auto-filled
-      if (suggestedIp && androidWirelessIpInput && (!androidWirelessIpInput.value || androidWirelessIpInput.dataset.autofilled === "true")) {
-        androidWirelessIpInput.value = suggestedIp;
-        androidWirelessIpInput.dataset.autofilled = "true";
-        if (ipHelperNote) {
-          ipHelperNote.textContent = `(Auto-detected: ${suggestedIp})`;
-        }
-        checkAndroidIpInput();
-      } else if (!suggestedIp && androidWirelessIpInput && androidWirelessIpInput.dataset.autofilled === "true") {
-        androidWirelessIpInput.value = "";
-        androidWirelessIpInput.dataset.autofilled = "false";
-        androidWirelessIpInput.placeholder = "e.g. 10.30.81.X (From phone Settings ➔ Wi-Fi)";
-        if (ipHelperNote) {
-          ipHelperNote.textContent = "(Enter your phone's Wi-Fi IP address)";
-        }
-        checkAndroidIpInput();
-      }
-
-      if (notify) {
-        if (isHotspot) {
-          Toast.success(`Phone Hotspot detected! Phone gateway: ${gatewayIp}`);
-        } else if (wifiDevs.length > 0) {
-          Toast.success(`Connected wireless phone ready: ${wifiDevs[0].name}`);
-        } else if (suggestedIp) {
-          Toast.info(`Found phone on Wi-Fi at ${suggestedIp}!`);
-        } else {
-          Toast.info("Scanned network. Enter phone IP or click 'Switch ADB to Port 5555'.");
-        }
-      }
-    } catch (err) {
-      console.debug("Wireless discovery error:", err);
-      if (notify) Toast.error(`Discovery error: ${err.message}`);
-    } finally {
-      if (scanWirelessCandidatesBtn) setButtonLoading(scanWirelessCandidatesBtn, false);
-    }
-  }
-
-  const hotspotSwitchUsbBtn = byId("hotspotSwitchUsbBtn");
-  const hotspotCustomPortInput = byId("hotspotCustomPortInput");
-  const hotspotConnectPortBtn = byId("hotspotConnectPortBtn");
-
-  function getHotspotTargetIp() {
-    const badgeText = hotspotGatewayBadge?.textContent?.trim();
-    if (badgeText && badgeText !== "--" && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(badgeText)) {
-      return badgeText;
-    }
-    if (_activeSuggestedIp && /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(_activeSuggestedIp)) {
-      return _activeSuggestedIp;
-    }
-    return "";
-  }
-
-  // Auto-Detect Button
-  if (scanWirelessCandidatesBtn) {
-    scanWirelessCandidatesBtn.addEventListener("click", () => discoverWirelessDevices(true));
-  }
-
-  // Case 2: One-Click Switch ADB to Port 5555 from Hotspot Banner
-  if (hotspotSwitchUsbBtn) {
-    hotspotSwitchUsbBtn.addEventListener("click", async () => {
-      const res = await launchScreenMirror({ method: "android_tcpip" }, hotspotSwitchUsbBtn, androidWirelessStatusMsg);
-      if (res && res.ok) {
-        const gwIp = getHotspotTargetIp();
-        if (!gwIp) {
-          Toast.error("Phone hotspot IP not detected yet. Please ensure your Mac is connected to your phone's hotspot Wi-Fi.");
-          return;
-        }
-        const opts = getMirrorOptions();
-        launchScreenMirror(
-          {
-            method: "android_scrcpy",
-            connection_type: "wifi",
-            ip: gwIp,
-            ...opts,
-          },
-          connectHotspotMirrorBtn,
-          androidWirelessStatusMsg
-        );
-      }
-    });
-  }
-
-  // Case 2: Connect Custom Port (Android 11+ Wireless Debugging without cable)
-  if (hotspotConnectPortBtn) {
-    hotspotConnectPortBtn.addEventListener("click", () => {
-      const gwIp = getHotspotTargetIp();
-      if (!gwIp) {
-        Toast.error("Phone hotspot IP not detected yet. Please ensure your Mac is connected to your phone's hotspot Wi-Fi.");
-        return;
-      }
-      const customPort = hotspotCustomPortInput?.value?.trim() || "";
-      if (!customPort) {
-        Toast.error("Enter the Port number shown on your phone's Wireless Debugging screen.");
-        hotspotCustomPortInput?.focus();
-        return;
-      }
-      const target = `${gwIp}:${customPort}`;
-      const opts = getMirrorOptions();
-      launchScreenMirror(
-        {
-          method: "android_scrcpy",
-          connection_type: "wifi",
-          ip: target,
-          ...opts,
-        },
-        hotspotConnectPortBtn,
-        androidWirelessStatusMsg
-      );
-    });
-  }
-
-  // Case 2: One-Click Connect & Mirror Hotspot Phone
-  if (connectHotspotMirrorBtn) {
-    connectHotspotMirrorBtn.addEventListener("click", () => {
-      const gwIp = getHotspotTargetIp();
-      if (!gwIp) {
-        Toast.error("Phone hotspot IP not detected yet. Please ensure your Mac is connected to your phone's hotspot Wi-Fi.");
-        return;
-      }
-      const customPort = hotspotCustomPortInput?.value?.trim() || "";
-      const target = customPort ? `${gwIp}:${customPort}` : gwIp;
-      const opts = getMirrorOptions();
-      launchScreenMirror(
-        {
-          method: "android_scrcpy",
-          connection_type: "wifi",
-          ip: target,
-          ...opts,
-        },
-        connectHotspotMirrorBtn,
-        androidWirelessStatusMsg
-      );
-    });
-  }
-
-  // Case 1: One-Click Quick Launch Already-Connected Wireless Phone
-  if (quickLaunchWirelessBtn) {
-    quickLaunchWirelessBtn.addEventListener("click", () => {
-      const opts = getMirrorOptions();
-      launchScreenMirror(
-        {
-          method: "android_scrcpy",
-          connection_type: "wifi",
-          ...opts,
-        },
-        quickLaunchWirelessBtn,
-        androidWirelessStatusMsg
-      );
-    });
-  }
-
-  // Case 1: Connect & Mirror Auto-Detected Wi-Fi Candidate
-  if (connectDetectedCandidateBtn) {
-    connectDetectedCandidateBtn.addEventListener("click", () => {
-      const targetIp = _activeSuggestedIp || androidWirelessIpInput?.value?.trim() || "";
-      if (!targetIp) {
-        Toast.error("No phone IP detected.");
-        return;
-      }
-      const opts = getMirrorOptions();
-      launchScreenMirror(
-        {
-          method: "android_scrcpy",
-          connection_type: "wifi",
-          ip: targetIp,
-          ...opts,
-        },
-        connectDetectedCandidateBtn,
-        androidWirelessStatusMsg
-      );
-    });
-  }
-
-  // Run initial wireless candidate discovery and poll when wireless tab is active
-  discoverWirelessDevices(false);
-  setInterval(() => {
-    if (document.visibilityState === "visible" && mirrorAndroidTabWireless?.classList.contains("active")) {
-      discoverWirelessDevices(false);
-    }
-  }, 4000);
-
-  // Collapsible: Android 11+ Pairing
-  const androidPairToggle = byId("androidPairToggle");
-  const androidPairBody = byId("androidPairBody");
-  const androidPairArrow = byId("androidPairArrow");
-  if (androidPairToggle && androidPairBody) {
-    androidPairToggle.addEventListener("click", () => {
-      const isHidden = androidPairBody.classList.toggle("hidden");
-      if (androidPairArrow) androidPairArrow.textContent = isHidden ? "▾" : "▴";
-    });
-  }
-
-  // Android 11+ Pair Button
-  const androidPairBtn = byId("androidPairBtn");
-  const androidPairTargetInput = byId("androidPairTargetInput");
-  const androidPairCodeInput = byId("androidPairCodeInput");
-  const androidPairStatusMsg = byId("androidPairStatusMsg");
-  if (androidPairBtn) {
-    androidPairBtn.addEventListener("click", async () => {
-      const target = androidPairTargetInput?.value?.trim() || "";
-      const code = androidPairCodeInput?.value?.trim() || "";
-      if (!target || !code) {
-        Toast.error("Enter both IP:Port and 6-digit Pairing Code.");
-        return;
-      }
-      setButtonLoading(androidPairBtn, true);
-      if (androidPairStatusMsg) androidPairStatusMsg.classList.add("hidden");
-
-      try {
-        const res = await fetch("/api/screen-mirror/android/pair", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target, code }),
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) {
-          Toast.success(data.message || "Successfully paired!");
-          if (androidPairStatusMsg) {
-            androidPairStatusMsg.textContent = `✅ ${data.message}`;
-            androidPairStatusMsg.classList.remove("hidden", "error");
-          }
-          if (androidWirelessIpInput) {
-            androidWirelessIpInput.value = target.split(":")[0];
-          }
-        } else {
-          const err = data.error || "Pairing failed.";
-          Toast.error(err);
-          if (androidPairStatusMsg) {
-            androidPairStatusMsg.textContent = `⚠️ ${err}`;
-            androidPairStatusMsg.classList.remove("hidden");
-            androidPairStatusMsg.classList.add("error");
-          }
-        }
-      } catch (err) {
-        Toast.error(`Pairing error: ${err.message}`);
-      } finally {
-        setButtonLoading(androidPairBtn, false);
-      }
-    });
-  }
-
   // Periodic check for detected mobile clients
   setInterval(() => {
-    if (state.connectionMode === "wifi" || mirrorAndroidTabWireless?.classList.contains("active")) {
+    if (state.connectionMode === "wifi") {
       checkDetectedClients(false);
     }
   }, 8000);

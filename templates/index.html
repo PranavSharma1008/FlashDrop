@@ -1052,31 +1052,8 @@
                 </div>
               </div>
 
-              <!-- Network IP Explainer Bar (Explains Mac IP vs Phone IP clearly) -->
-              <div style="margin-bottom: 12px; padding: 8px 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--panel-border, rgba(255, 255, 255, 0.08)); border-radius: 8px; font-size: 0.78rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  <span>💻 <strong>Mac IP:</strong> <code style="color: #60a5fa; font-size: 0.76rem;">{{ local_ip }}</code></span>
-                  <span style="color: var(--text-muted); font-size: 0.72rem;">(This computer's address)</span>
-                </div>
-                <div style="color: var(--text-muted);">⇄</div>
-                <div style="display: flex; align-items: center; gap: 6px;">
-                  <span>📱 <strong>Phone IP:</strong> <code id="mirrorPhoneIpHeader" style="color: #fbbf24; font-size: 0.76rem;">Not Connected</code></span>
-                  <span id="mirrorPhoneIpSub" style="color: var(--text-muted); font-size: 0.72rem;">(Your phone's address)</span>
-                </div>
-              </div>
-
-              <!-- Android Connection Mode Tabs -->
-              <div class="mirror-tabs">
-                <button id="mirrorAndroidTabWired" class="mirror-tab active" type="button">
-                  <span>🔌 Way 1: Wired USB (Cable)</span>
-                </button>
-                <button id="mirrorAndroidTabWireless" class="mirror-tab" type="button">
-                  <span>📶 Way 2: Wireless (Hotspot / Wi-Fi)</span>
-                </button>
-              </div>
-
-              <!-- Android Tab 1: Wired USB Panel -->
-              <div id="mirrorAndroidWiredPanel" class="mirror-panel active">
+              <!-- Android Wired USB Screen Mirroring Panel -->
+              <div id="mirrorAndroidWiredPanel" class="mirror-panel active" style="display: block;">
                 <div class="mirror-step-box">
                   <div class="mirror-step-item">
                     <span class="mirror-step-num">1</span>
@@ -1113,7 +1090,7 @@
                   </div>
                 </div>
 
-                <!-- Extended Full-Width Launch scrcpy Button (Live Server Removed) -->
+                <!-- Extended Full-Width Launch scrcpy Button -->
                 <div style="margin-top: 14px;">
                   <button id="launchAndroidScrcpyBtn" class="btn btn-primary mirror-action-btn" type="button" style="width: 100%; height: 48px; font-size: 0.96rem; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 10px; box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);">
                     <span class="btn-icon">⚡</span>
@@ -1122,172 +1099,6 @@
                   </button>
                 </div>
                 <div id="androidWiredStatusMsg" class="mirror-status-note hidden"></div>
-              </div>
-
-              <!-- Android Tab 2: Wireless Panel -->
-              <div id="mirrorAndroidWirelessPanel" class="mirror-panel hidden">
-
-                <!-- Dynamic Network Status & Auto-Detection Card -->
-                <div id="wirelessNetworkCard" style="background: rgba(59, 130, 246, 0.05); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 10px; padding: 12px 14px;">
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                      <span id="wirelessNetworkBadge" class="device-status-badge badge-checking" style="font-size: 0.74rem;">Detecting Network...</span>
-                      <span id="wirelessNetworkTitle" style="font-size: 0.84rem; font-weight: 600; color: var(--text-main);">Wireless Android Mirroring</span>
-                    </div>
-                    <button id="scanWirelessCandidatesBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 3px 10px; font-size: 0.74rem;" title="Auto-detect phone on Wi-Fi or Hotspot">
-                      🔍 Auto-Detect Phone
-                    </button>
-                  </div>
-
-                  <!-- Case 2: Phone Hotspot Detected Banner -->
-                  <div id="hotspotDetectedBanner" class="hidden" style="margin-top: 10px; padding: 12px 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 8px; font-size: 0.8rem; line-height: 1.5;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                      <span style="font-weight: 700; color: #f59e0b; display: flex; align-items: center; gap: 6px; font-size: 0.86rem;">
-                        🔥 Phone Hotspot Mode Active
-                      </span>
-                      <span id="hotspotGatewayBadge" style="font-family: monospace; font-size: 0.78rem; background: rgba(0,0,0,0.3); padding: 2px 8px; border-radius: 4px; color: #fbbf24; font-weight: 600;">--</span>
-                    </div>
-                    <div style="color: var(--text-muted); font-size: 0.76rem; margin-bottom: 10px;">
-                      Your Mac is connected to your phone's Wi-Fi hotspot! To mirror wirelessly at 60 FPS, activate ADB on your phone using either method below:
-                    </div>
-
-                    <!-- Hotspot Quick Setup Grid -->
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
-                      <!-- Option A: Plug USB Cable Once -->
-                      <div style="padding: 12px; background: rgba(56, 189, 248, 0.08); border: 1.5px solid rgba(56, 189, 248, 0.4); border-radius: 8px; display: flex; flex-direction: column; justify-content: space-between;">
-                        <div>
-                          <div style="font-weight: 700; color: #38bdf8; font-size: 0.82rem; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
-                            <span>⭐ Option A: 5-Second Cable Plug (Recommended for Hotspot)</span>
-                          </div>
-                          <div style="color: var(--text-muted); font-size: 0.73rem; line-height: 1.45; margin-bottom: 8px;">
-                            Android blocks pure wireless activation while in Hotspot mode. <strong>Plug USB cable into Mac for just 5 seconds</strong>, click Activate, then <strong>unplug the cable</strong>. Mirroring runs 100% wirelessly over your hotspot!
-                          </div>
-                        </div>
-                        <button id="hotspotSwitchUsbBtn" class="btn btn-primary btn-xs" type="button" style="width: 100%; padding: 7px 10px; font-size: 0.78rem; font-weight: 700; background: #0284c7;">
-                          ⚡ Activate &amp; Auto-Connect (Then Unplug)
-                        </button>
-                      </div>
-
-                      <!-- Option B: Wireless Debugging without cable -->
-                      <div style="padding: 12px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; display: flex; flex-direction: column; justify-content: space-between;">
-                        <div>
-                          <div style="font-weight: 600; color: #a78bfa; font-size: 0.82rem; margin-bottom: 4px;">📲 Option B: Wi-Fi Wireless Debugging</div>
-                          <div style="color: var(--text-muted); font-size: 0.73rem; line-height: 1.45; margin-bottom: 8px;">
-                            <em>Note: Only works if phone is connected to a Wi-Fi network (Android disables this switch while Hotspot is on).</em> Enter port from <strong>Settings ➔ Dev Options ➔ Wireless Debugging</strong>:
-                          </div>
-                        </div>
-                        <div style="display: flex; gap: 4px;">
-                          <input type="text" id="hotspotCustomPortInput" placeholder="Port e.g. 39482" class="ip-input" style="flex: 1; padding: 5px 8px; font-size: 0.76rem;" />
-                          <button id="hotspotConnectPortBtn" class="btn btn-secondary btn-xs" type="button" style="padding: 5px 12px; font-size: 0.76rem; font-weight: 600;">
-                            Mirror
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <button id="connectHotspotMirrorBtn" class="btn btn-primary" type="button" style="width: 100%; height: 42px; font-size: 0.92rem; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 3px 12px rgba(245, 158, 11, 0.35);">
-                      <span>🚀 Connect &amp; Mirror Hotspot Phone (60 FPS)</span>
-                      <span class="btn-spinner"></span>
-                    </button>
-                  </div>
-
-                  <!-- Case 1: Already Connected Wireless ADB Device Banner -->
-                  <div id="connectedWirelessBanner" class="hidden" style="margin-top: 10px; padding: 10px 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 8px; font-size: 0.8rem;">
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                      <div>
-                        <div style="font-weight: 700; color: #10b981; display: flex; align-items: center; gap: 6px;">
-                          🟢 Wireless Phone Ready
-                        </div>
-                        <div id="connectedWirelessDeviceName" style="color: var(--text-main); font-size: 0.78rem; margin-top: 2px;"></div>
-                      </div>
-                      <button id="quickLaunchWirelessBtn" class="btn btn-success btn-sm" type="button" style="font-weight: 700; padding: 6px 14px;">
-                        ⚡ Mirror Now (60 FPS)
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- Case 1: Auto-Detected Candidate on Local Wi-Fi Banner -->
-                  <div id="detectedCandidateBanner" class="hidden" style="margin-top: 10px; padding: 10px 12px; background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.28); border-radius: 8px; font-size: 0.8rem;">
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                      <div>
-                        <span style="font-weight: 700; color: #60a5fa;" id="detectedCandidateLabel">📱 Detected Phone on Wi-Fi</span>
-                        <div id="detectedCandidateSub" style="color: var(--text-muted); font-size: 0.74rem;"></div>
-                      </div>
-                      <button id="connectDetectedCandidateBtn" class="btn btn-primary btn-sm" type="button" style="font-weight: 600;">
-                        🔗 Connect &amp; Mirror
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 1-Click Wireless Setup Guide -->
-                <div class="mirror-step-box" style="margin-top: 10px;">
-                  <div class="mirror-step-item" style="display: flex; align-items: center; gap: 8px;">
-                    <span style="font-size: 1.1rem;">⚡</span>
-                    <span><strong>1-Click Setup:</strong> Plug USB cable once, click <strong>"Switch ADB to Port 5555"</strong> below, then <strong>unplug the cable</strong> to mirror wirelessly!</span>
-                  </div>
-                </div>
-
-                <!-- Action Buttons: Switch Port & Launch Wireless scrcpy -->
-                <div class="mirror-action-grid" style="margin-top: 10px;">
-                  <button id="enableWirelessAdbBtn" class="btn btn-secondary mirror-action-btn" type="button" title="Plug USB once and click this to automatically detect IP, enable wireless ADB, and connect">
-                    <span class="btn-icon">⚡</span>
-                    <span class="btn-text">Switch ADB to Port 5555</span>
-                    <span class="btn-spinner"></span>
-                  </button>
-                  <button id="launchWirelessScrcpyBtn" class="btn btn-success mirror-action-btn" type="button" title="Launch wireless scrcpy window">
-                    <span class="btn-icon">🚀</span>
-                    <span class="btn-text">Mirror Wirelessly (60 FPS)</span>
-                    <span class="btn-spinner"></span>
-                  </button>
-                </div>
-                <div id="androidWirelessStatusMsg" class="mirror-status-note hidden"></div>
-
-                <!-- Optional Manual IP & Pairing (Collapsed by default) -->
-                <details style="margin-top: 12px; border-top: 1px solid var(--panel-border, rgba(255,255,255,0.06)); padding-top: 8px;">
-                  <summary style="cursor: pointer; color: var(--text-muted); font-size: 0.74rem; user-select: none;">
-                    ⚙️ Advanced: Connect via IP or Pairing Code (Optional)
-                  </summary>
-                  <div style="margin-top: 8px; padding: 10px 12px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--panel-border, rgba(255, 255, 255, 0.08)); border-radius: 8px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                      <label class="input-label" for="androidWirelessIpInput" style="margin-bottom: 0; font-size: 0.76rem; color: var(--text-muted);">
-                        Phone IP Address
-                      </label>
-                      <span id="ipHelperNote" style="color: #38bdf8; font-size: 0.72rem;"></span>
-                    </div>
-                    <div class="connect-input-row" style="display: flex; gap: 8px;">
-                      <input type="text" id="androidWirelessIpInput" placeholder="e.g. 192.168.43.1 (Hotspot) or Phone IP:Port" class="ip-input" />
-                      <button id="connectAndroidWirelessBtn" class="btn btn-primary" type="button" style="flex-shrink: 0; min-width: 130px; font-size: 0.82rem;">
-                        <span class="btn-text">🔗 Connect Wi-Fi</span>
-                        <span class="btn-spinner"></span>
-                      </button>
-                    </div>
-                    <!-- Inline Warning when user enters Mac's own IP -->
-                    <div id="macIpWarningMsg" class="hidden" style="margin-top: 6px; padding: 6px 10px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; font-size: 0.76rem; color: #ef4444; line-height: 1.4;">
-                      ⚠️ <strong>That's your Mac's IP address!</strong> Please enter your Android Phone's IP address instead.
-                    </div>
-                  </div>
-
-                  <!-- Collapsible Guide: Android 11+ Wireless Debugging without cable -->
-                  <div style="margin-top: 8px;">
-                    <div id="androidPairToggle" style="cursor: pointer; font-size: 0.78rem; color: #a78bfa; display: flex; align-items: center; justify-content: space-between;">
-                      <span>📲 Android 11+ Wireless Debugging (No USB cable needed)</span>
-                      <span id="androidPairArrow">▾</span>
-                    </div>
-                    <div id="androidPairBody" class="hidden" style="margin-top: 6px; padding: 10px 12px; background: rgba(167, 139, 250, 0.06); border: 1px solid rgba(167, 139, 250, 0.2); border-radius: 8px; font-size: 0.76rem;">
-                      <p style="margin: 0 0 8px 0; color: var(--text-muted); line-height: 1.4;">On phone: <strong>Settings ➔ Developer Options ➔ Wireless Debugging ➔ Pair device with pairing code</strong>. Enter the IP:Port and 6-digit code shown on your phone:</p>
-                      <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                        <input type="text" id="androidPairTargetInput" placeholder="IP:Port (e.g. 10.57.66.54:39482)" class="ip-input" style="flex: 2; min-width: 140px; font-size: 0.76rem; padding: 6px 10px;" />
-                        <input type="text" id="androidPairCodeInput" placeholder="6-digit code" class="ip-input" style="flex: 1; min-width: 90px; font-size: 0.76rem; padding: 6px 10px;" />
-                        <button id="androidPairBtn" class="btn btn-secondary btn-sm" type="button" style="flex-shrink: 0;">
-                          <span class="btn-text">Pair</span>
-                          <span class="btn-spinner"></span>
-                        </button>
-                      </div>
-                      <div id="androidPairStatusMsg" class="mirror-status-note hidden" style="margin-top: 6px;"></div>
-                    </div>
-                  </div>
-                </details>
               </div>
 
               <!-- Mirror Shortcuts Reference -->

@@ -2710,14 +2710,16 @@ class USBManager:
                 return {
                     "ok": False,
                     "error": "No USB-connected Android phone detected. Please connect your phone with a USB cable and ensure USB Debugging is ON.",
+                    "no_device": True,
                 }
-        else:
-            target_serial = serial or self.get_best_android_serial(preferred_type=connection_type)
+        elif connection_type == "wifi":
+            # Wi-Fi / Wireless mode: strictly verify wireless connection
+            clean_target = (serial or "").strip()
 
-            # If target has an IP address format or connection_type is wifi:
-            # Verify if connected; if not, automatically connect via connect_wireless_adb first
-            if target_serial and ("." in target_serial or ":" in target_serial):
-                clean_target = target_serial.strip()
+            target_serial = None
+
+            # Case A: An IP or serial was provided
+            if clean_target:
                 if ":" not in clean_target:
                     clean_target = f"{clean_target}:5555"
 
@@ -2738,10 +2740,48 @@ class USBManager:
                     if not conn_res.get("ok"):
                         return {
                             "ok": False,
-                            "error": f"Failed to connect wirelessly to {clean_target}: {conn_res.get('error')}",
+                            "error": conn_res.get("error", f"Failed to connect wirelessly to {clean_target}."),
+                            "is_connection_refused": conn_res.get("is_connection_refused", False),
+                            "is_timeout": conn_res.get("is_timeout", False),
+                        }
+                target_serial = clean_target
+
+            # Case B: No IP passed - check for already connected wireless ADB device
+            if not target_serial:
+                target_serial = self.get_best_android_serial(preferred_type="wifi")
+
+            # Case C: Check if a USB phone is plugged in right now to auto-switch
+            if not target_serial:
+                usb_devs = [d for d in self.get_android_devices(include_all=True) if d.get("connection_type") == "usb"]
+                if usb_devs:
+                    logger.info("USB device detected during wireless mirror launch! Auto-activating tcpip 5555...")
+                    tcpip_res = self.enable_wireless_adb(serial=usb_devs[0].get("serial"))
+                    if tcpip_res.get("ok") and tcpip_res.get("connected") and tcpip_res.get("phone_ip"):
+                        target_serial = f"{tcpip_res.get('phone_ip')}:5555"
+                    elif not tcpip_res.get("ok"):
+                        return {
+                            "ok": False,
+                            "error": tcpip_res.get("error", "Failed to activate wireless mode on phone."),
                         }
 
-                target_serial = clean_target
+            # If STILL no device: FAIL immediately! DO NOT launch scrcpy without a verified device!
+            if not target_serial:
+                return {
+                    "ok": False,
+                    "error": (
+                        "No phone connected wirelessly. "
+                        "Please plug your phone into Mac with a USB cable once, click 'Switch ADB to Port 5555', then unplug the cable to mirror wirelessly!"
+                    ),
+                    "no_device": True,
+                }
+        else:
+            target_serial = serial or self.get_best_android_serial(preferred_type=connection_type)
+            if not target_serial:
+                return {
+                    "ok": False,
+                    "error": "No Android phone detected. Please connect your phone with a USB cable or ensure Wireless Debugging is connected.",
+                    "no_device": True,
+                }
 
         # Wake device and dismiss lock screen so it's ready inside scrcpy
         if wake_device and target_serial:
@@ -2785,27 +2825,50 @@ class USBManager:
             if adb_dir:
                 env["PATH"] = f"{adb_dir}:{env.get('PATH', '')}"
 
-            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
-            # Brief check to ensure scrcpy didn't immediately fail
-            time.sleep(0.3)
+            # Check if scrcpy immediately exits with an error
+            time.sleep(0.8)
             if proc.poll() is not None and proc.returncode != 0:
+                err_text = ""
+                try:
+                    if proc.stderr:
+                        err_text = proc.stderr.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+
                 # Fallback without --keyboard uhid if device kernel rejected uhid
-                if keyboard_mode:
+                if keyboard_mode and ("uhid" in err_text.lower() or "keyboard" in err_text.lower()):
                     cmd_fallback = [arg for arg in cmd if arg not in ("--keyboard", keyboard_mode)]
-                    proc = subprocess.Popen(cmd_fallback, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    time.sleep(0.2)
+                    proc = subprocess.Popen(cmd_fallback, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    time.sleep(0.6)
                     if proc.poll() is None:
                         return {
                             "ok": True,
                             "installed": True,
                             "pid": proc.pid,
                             "message": "scrcpy launched! (Stealth screen-off mode active, physical phone stays asleep).",
+                            "serial": target_serial,
                         }
+                    else:
+                        try:
+                            if proc.stderr:
+                                err_text = proc.stderr.read().decode("utf-8", errors="replace").strip()
+                        except Exception:
+                            pass
+
+                if "unauthorized" in err_text.lower():
+                    err_msg = "Phone detected but unauthorized. Please unlock your phone screen and tap 'Always allow from this computer'."
+                elif "device offline" in err_text.lower():
+                    err_msg = "Phone is offline. Please unlock your phone or replug."
+                elif "could not find any adb device" in err_text.lower() or "no devices" in err_text.lower():
+                    err_msg = "No active phone found. Please plug your phone with USB once and click 'Switch ADB to Port 5555'."
+                else:
+                    err_msg = err_text or f"scrcpy failed to start (exit code {proc.returncode}). Ensure phone is unlocked and connected."
 
                 return {
                     "ok": False,
-                    "error": f"scrcpy exited with code {proc.returncode}. Ensure device is connected and unlocked.",
+                    "error": err_msg,
                 }
 
             msg = (
@@ -2818,6 +2881,7 @@ class USBManager:
                 "installed": True,
                 "pid": proc.pid,
                 "message": msg,
+                "serial": target_serial,
             }
         except Exception as e:
             logger.error("Failed to launch scrcpy: %s", e)
@@ -2840,6 +2904,17 @@ class USBManager:
 
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+            err_text = (res.stderr or "").strip() or (res.stdout or "").strip()
+            if "no devices" in err_text.lower():
+                return {
+                    "ok": False,
+                    "error": (
+                        "No phone detected on USB cable. "
+                        "Please plug your phone into Mac with a USB cable, tap 'Allow USB Debugging' on your phone screen, and click again."
+                    ),
+                    "no_usb_device": True,
+                }
+
             if res.returncode == 0 or "restarting in TCP mode" in res.stdout:
                 connected_wireless = False
                 if primary_ip:
@@ -2862,7 +2937,7 @@ class USBManager:
                     "phone_ip": primary_ip or "",
                     "connected": connected_wireless,
                 }
-            return {"ok": False, "error": res.stderr.strip() or res.stdout.strip()}
+            return {"ok": False, "error": err_text}
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -2891,7 +2966,7 @@ class USBManager:
             target = f"{clean_ip}:{port}"
 
         try:
-            res = subprocess.run([adb, "connect", target], capture_output=True, text=True, timeout=10, check=False)
+            res = subprocess.run([adb, "connect", target], capture_output=True, text=True, timeout=8, check=False)
             out = res.stdout.strip() or res.stderr.strip()
             if "connected to" in out.lower() and "cannot" not in out.lower() and "failed" not in out.lower():
                 return {
@@ -2904,16 +2979,35 @@ class USBManager:
             if "connection refused" in out.lower():
                 msg = (
                     f"Connection refused at '{target}'. "
-                    "Your phone is not yet listening for wireless connections on this port. "
-                    "To fix this: Connect your phone to Mac with USB cable once, click 'Switch ADB to Port 5555', then unplug the cable and reconnect!"
+                    "Your phone's wireless ADB is not turned ON yet. "
+                    "Quick Fix: (1) Plug phone into Mac with USB cable once, click 'Switch ADB to Port 5555', then unplug the cable, OR "
+                    "(2) On phone: open Settings ➔ Developer Options ➔ Wireless Debugging, and enter the Port shown on your screen!"
                 )
+                return {
+                    "ok": False,
+                    "target": target,
+                    "is_connection_refused": True,
+                    "error": msg,
+                }
             else:
-                msg = out or "Failed to connect. Make sure phone is on the same Wi-Fi and Wireless Debugging is ON."
+                msg = out or "Failed to connect. Make sure phone is on the same Wi-Fi/Hotspot and Wireless Debugging is ON."
 
             return {
                 "ok": False,
                 "target": target,
                 "error": msg,
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "target": target,
+                "is_timeout": True,
+                "error": (
+                    f"Connection to '{target}' timed out. Your Mac cannot reach your phone over this Wi-Fi. "
+                    "On Hostel / College / Public Wi-Fi networks, 'AP / Client Isolation' is active, which blocks devices from connecting to each other. "
+                    "How to fix: (1) Plug USB cable into Mac and use 'Way 1: Wired USB (Cable)' for instant 60 FPS mirroring, OR "
+                    "(2) Turn ON your phone's Mobile Hotspot and connect Mac to it to mirror wirelessly without hostel Wi-Fi blocks!"
+                ),
             }
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -2939,6 +3033,15 @@ class USBManager:
                     "message": f"Successfully paired with Android phone at {target}! You can now connect and mirror.",
                 }
             return {"ok": False, "error": out or "Pairing failed. Make sure the pairing code and port are correct."}
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "error": (
+                    f"Pairing with '{target}' timed out. Your Mac cannot reach your phone over this Wi-Fi. "
+                    "On Hostel / College / Public Wi-Fi networks, 'AP / Client Isolation' blocks devices from communicating. "
+                    "Please connect your phone via USB cable or use Mobile Hotspot."
+                ),
+            }
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -3035,19 +3138,39 @@ class USBManager:
         mac_ip = get_local_ip()
         gateway = self.get_default_gateway()
 
-        # Check if gateway matches known mobile hotspot subnets:
+        is_android_hotspot = False
+        is_ios_hotspot = False
+
+        # 1. Inspect macOS DHCP packet on active Wi-Fi interface (en0)
+        try:
+            pkt = subprocess.run(["ipconfig", "getpacket", "en0"], capture_output=True, text=True, timeout=1.0, check=False)
+            pkt_out = pkt.stdout or ""
+            if "ANDROID_METERED" in pkt_out:
+                is_android_hotspot = True
+            
+            # If gateway wasn't found by route, extract from DHCP router / server_identifier
+            if not gateway:
+                m_router = re.search(r"router\s*\([^\)]+\):\s*\{([^}]+)\}", pkt_out)
+                if m_router:
+                    gateway = m_router.group(1).strip()
+                else:
+                    m_server = re.search(r"server_identifier\s*\([^\)]+\):\s*([0-9\.]+)", pkt_out)
+                    if m_server:
+                        gateway = m_server.group(1).strip()
+        except Exception:
+            pass
+
+        # 2. Check if gateway matches known mobile hotspot subnets:
         # - Android default hotspot subnet: 192.168.43.0/24 (gateway 192.168.43.1)
         # - Samsung / other vendors: 192.168.44.1, 192.168.49.1, 192.168.137.1
         # - iOS hotspot subnet: 172.20.10.0/28 (gateway 172.20.10.1)
-        is_android_hotspot = False
-        is_ios_hotspot = False
         if gateway:
             if gateway.startswith("192.168.43.") or gateway in ("192.168.44.1", "192.168.49.1"):
                 is_android_hotspot = True
             elif gateway.startswith("172.20.10."):
                 is_ios_hotspot = True
 
-        # Probe port 5555 on gateway: if open, phone has wireless ADB active!
+        # 3. Probe port 5555 on gateway: if open, phone has wireless ADB active!
         is_adb_open = False
         if gateway and gateway != mac_ip:
             is_adb_open = self._is_port_open(gateway, 5555, timeout=0.25)
@@ -3120,20 +3243,24 @@ class USBManager:
                         "is_connected": False,
                     })
 
-        # 3. Default Gateway (Case 2: Mobile Hotspot Phone)
-        if gateway and gateway not in seen_ips and gateway not in all_mac_ips:
-            seen_ips.add(gateway)
-            label = "Phone Hotspot Gateway" if net_info.get("is_hotspot") else "Network Gateway"
-            candidates.append({
-                "ip": gateway,
-                "port": 5555,
-                "serial": f"{gateway}:5555",
-                "label": label,
-                "type": "hotspot" if net_info.get("is_hotspot") else "gateway",
-                "is_ready": False,
-                "is_connected": False,
-                "is_hotspot": net_info.get("is_hotspot", False),
-            })
+        # 3. Default Gateway: ONLY include as candidate if network is an Android Mobile Hotspot
+        # On regular Wi-Fi, the gateway is a Wi-Fi router (e.g. 10.30.64.1) and NOT a phone.
+        if gateway:
+            if not net_info.get("is_hotspot"):
+                # Mark router gateway as seen so it is NEVER added as an ARP candidate either
+                seen_ips.add(gateway)
+            elif gateway not in seen_ips and gateway not in all_mac_ips:
+                seen_ips.add(gateway)
+                candidates.append({
+                    "ip": gateway,
+                    "port": 5555,
+                    "serial": f"{gateway}:5555",
+                    "label": "Phone Hotspot Gateway",
+                    "type": "hotspot",
+                    "is_ready": False,
+                    "is_connected": False,
+                    "is_hotspot": True,
+                })
 
         # 4. Recent mobile clients from FlashDrop web requests
         if recent_clients:
@@ -3215,8 +3342,8 @@ class USBManager:
                 if c.get("type") == "client_visitor":
                     suggested_ip = c["ip"]
                     break
-        if not suggested_ip and candidates:
-            suggested_ip = candidates[0]["ip"]
+        # Note: On regular Wi-Fi, if no active device is confirmed, do NOT guess the router IP.
+        # Leave suggested_ip empty so user sees clear prompt to enter phone's Wi-Fi IP.
 
         return {
             "ok": True,

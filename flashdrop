@@ -34,20 +34,32 @@ for port in 5001 9009; do
     fi
 done
 
-# Clean up any leftover proxy settings from previous unclean shutdown
-if command -v networksetup >/dev/null 2>&1; then
+reset_flashdrop_proxies() {
+    command -v networksetup >/dev/null 2>&1 || return 0
     networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes' | while IFS= read -r svc; do
         [ -z "$svc" ] && continue
-        webproxy_out=$(networksetup -getwebproxy "$svc" 2>/dev/null)
-        if [[ "$webproxy_out" =~ "127.0.0.1" ]] && [[ "$webproxy_out" =~ "Enabled: Yes" ]]; then
+        web_out=$(networksetup -getwebproxy "$svc" 2>/dev/null)
+        if [[ "$web_out" =~ "127.0.0.1" ]] && [[ "$web_out" =~ "Enabled: Yes" ]]; then
             networksetup -setwebproxystate "$svc" off >/dev/null 2>&1 &
+        fi
+        sec_out=$(networksetup -getsecurewebproxy "$svc" 2>/dev/null)
+        if [[ "$sec_out" =~ "127.0.0.1" ]] && [[ "$sec_out" =~ "Enabled: Yes" ]]; then
             networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 &
-            networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
+        fi
+        socks_out=$(networksetup -getsocksfirewallproxy "$svc" 2>/dev/null)
+        if [[ "$socks_out" =~ "127.0.0.1" ]] && [[ "$socks_out" =~ "Enabled: Yes" ]]; then
             networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 &
+        fi
+        auto_out=$(networksetup -getautoproxyurl "$svc" 2>/dev/null)
+        if [[ "$auto_out" =~ "127.0.0.1" ]] && [[ "$auto_out" =~ "Enabled: Yes" ]]; then
+            networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
         fi
     done
     wait 2>/dev/null
-fi
+}
+
+# Clean up any leftover proxy settings from previous unclean shutdown
+reset_flashdrop_proxies
 
 # Cleanup function when script exits or terminal is closed
 cleanup() {
@@ -68,17 +80,10 @@ cleanup() {
         wait "$PY_PID" 2>/dev/null
     fi
 
-    # Reset all macOS network proxies directly from shell as a bulletproof safety net
+    # Reset macOS network proxies only where FlashDrop's local proxy is actually active
     if command -v networksetup >/dev/null 2>&1; then
-        echo "[FlashDrop] Restoring macOS Wi-Fi & network proxies..."
-        networksetup -listallnetworkservices 2>/dev/null | grep -v '^\*' | grep -v 'denotes' | while IFS= read -r svc; do
-            [ -z "$svc" ] && continue
-            networksetup -setwebproxystate "$svc" off >/dev/null 2>&1 &
-            networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 &
-            networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 &
-            networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 &
-        done
-        wait 2>/dev/null
+        echo "[FlashDrop] Checking macOS network proxies..."
+        reset_flashdrop_proxies
     fi
     rm -f "$HOME/.flashdrop_proxy.env" 2>/dev/null
 

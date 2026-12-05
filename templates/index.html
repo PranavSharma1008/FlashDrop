@@ -11,7 +11,7 @@
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='favicon.png') }}?v=23" />
     <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}?v=23" />
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo.png') }}?v=23" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=23" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=24" />
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
   </head>
   <body>
@@ -85,7 +85,7 @@
       <div class="modal-card android-files-modal-card">
         <div class="modal-header">
           <div class="modal-title-wrap">
-            <span style="font-size: 1.4rem;">🤖</span>
+            <span id="remoteFilesModalIcon" style="font-size: 1.4rem;">🤖</span>
             <h3 id="androidFilesModalTitle">Browse Android Device Storage</h3>
           </div>
           <button id="closeAndroidFilesModal" class="modal-close-btn" aria-label="Close modal">&times;</button>
@@ -98,7 +98,7 @@
           </div>
           <!-- Clickable Breadcrumbs for Full Device Navigation -->
           <div id="androidBreadcrumbs" class="android-breadcrumbs-bar"></div>
-          <div class="quick-path-chips">
+          <div id="androidQuickChips" class="quick-path-chips">
             <button type="button" class="path-chip" data-path="/sdcard">📱 Internal Storage</button>
             <button type="button" class="path-chip" data-path="/sdcard/Download">📁 Downloads</button>
             <button type="button" class="path-chip" data-path="/sdcard/DCIM">📷 Photos (DCIM)</button>
@@ -108,6 +108,15 @@
             <button type="button" class="path-chip" data-path="/sdcard/Movies">🎬 Movies</button>
             <button type="button" class="path-chip" data-path="/sdcard/Android/media/com.whatsapp/WhatsApp/Media">💬 WhatsApp</button>
             <button type="button" class="path-chip" data-path="/">💾 Root (/)</button>
+          </div>
+          <div id="iosQuickChips" class="quick-path-chips hidden">
+            <button type="button" class="path-chip" data-path="/DCIM">📷 Photos &amp; Videos (/DCIM)</button>
+            <button type="button" class="path-chip" data-path="/Apps">📱 App Files (/Apps)</button>
+            <button type="button" class="path-chip" data-path="/Recordings">🎙 Voice Memos (/Recordings)</button>
+            <button type="button" class="path-chip" data-path="/Downloads">📁 Downloads (/Downloads)</button>
+            <button type="button" class="path-chip" data-path="/Books">📚 Books (/Books)</button>
+            <button type="button" class="path-chip" data-path="/Music">🎵 Music (/Music)</button>
+            <button type="button" class="path-chip" data-path="/">💾 Media Root (/)</button>
           </div>
           <p class="modal-subtitle" style="margin-top: 10px; margin-bottom: 8px;">Click any folder to navigate inside, or select files to import directly into your Mac Inbox over USB:</p>
           <!-- Real-Time Transfer HUD with Speed, Remaining, and Inbox Counters -->
@@ -134,7 +143,7 @@
               </div>
               <div class="hud-stat-card">
                 <span class="hud-stat-val text-blue" id="androidRemainingCount">0</span>
-                <span class="hud-stat-lbl">⏳ Images Left</span>
+                <span class="hud-stat-lbl">⏳ Files Left</span>
               </div>
               <div class="hud-stat-card">
                 <span class="hud-stat-val text-purple" id="androidPercent">0%</span>
@@ -145,7 +154,7 @@
           <div class="scrollable-list android-files-scrollable">
             <div id="androidFilesLoading" class="android-loading-state" style="display: none;">
               <span class="btn-spinner" style="display: inline-block;"></span>
-              <p style="margin-top: 8px; font-size: 0.85rem; color: var(--text-muted);">Reading files from Android device...</p>
+              <p id="androidFilesLoadingText" style="margin-top: 8px; font-size: 0.85rem; color: var(--text-muted);">Reading files from Android device...</p>
             </div>
             <ul id="androidFilesList" class="file-items"></ul>
           </div>
@@ -242,15 +251,15 @@
             <div class="shortcuts-group">
               <h4 class="shortcuts-group-title">🔌 USB Cable Mode</h4>
               <div class="shortcut-row">
-                <span class="shortcut-desc">Push files to Android</span>
+                <span class="shortcut-desc">Push files to USB phone</span>
                 <span class="shortcut-keys"><kbd>P</kbd></span>
               </div>
               <div class="shortcut-row">
-                <span class="shortcut-desc">Browse Android storage</span>
+                <span class="shortcut-desc">Browse phone storage</span>
                 <span class="shortcut-keys"><kbd>B</kbd></span>
               </div>
               <div class="shortcut-row">
-                <span class="shortcut-desc">Share to iPhone</span>
+                <span class="shortcut-desc">Push / Share to iPhone</span>
                 <span class="shortcut-keys"><kbd>I</kbd></span>
               </div>
               <div class="shortcut-row">
@@ -496,6 +505,40 @@
         </div>
       </section>
 
+      <!-- Live Incoming Files & File Request Banners (Any-to-Any Browser Delivery) -->
+      <section id="incomingWebTransferBanner" class="card incoming-peer-banner hidden">
+        <div class="incoming-peer-header">
+          <div class="card-title-wrap">
+            <span style="font-size: 1.3rem;">📥</span>
+            <div>
+              <h3 id="incomingPeerTitle" style="margin: 0;">Incoming Files from Peer</h3>
+              <p id="incomingPeerSubtitle" class="card-subtitle" style="margin: 2px 0 0 0;">Ready to save directly to this device</p>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button id="saveAllIncomingWebBtn" type="button" class="btn btn-success btn-sm">📥 Save All</button>
+            <button id="dismissIncomingWebBtn" type="button" class="btn btn-secondary btn-sm">Dismiss</button>
+          </div>
+        </div>
+        <ul id="incomingWebFilesList" class="file-items" style="margin-top: 10px;"></ul>
+      </section>
+
+      <section id="fileRequestBanner" class="card incoming-peer-banner file-request-banner hidden">
+        <div class="incoming-peer-header">
+          <div class="card-title-wrap">
+            <span style="font-size: 1.3rem;">📲</span>
+            <div>
+              <h3 id="fileRequestTitle" style="margin: 0;">Device Requesting Files</h3>
+              <p id="fileRequestSubtitle" class="card-subtitle" style="margin: 2px 0 0 0;">Select photos, videos, or files on this device to send straight to Mac</p>
+            </div>
+          </div>
+          <div class="btn-group">
+            <button id="fulfillFileRequestBtn" type="button" class="btn btn-primary btn-sm">📤 Choose &amp; Send Files</button>
+            <button id="dismissFileRequestBtn" type="button" class="btn btn-secondary btn-sm">Dismiss</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Main Workspace Grid (2 Columns: Sender on Left, Receiver/Inbox on Right) -->
       <main class="workspace-grid">
         <!-- Left Column: Send & Outbox + Wired USB Internet Sharing -->
@@ -511,6 +554,7 @@
             <p class="card-subtitle">Drop files here to send directly to connected peers over Wi-Fi</p>
 
             <input type="file" id="fileInput" multiple style="display: none;" />
+            <input type="file" id="directSendFileInput" multiple style="display: none;" />
 
             <div id="dropzone" class="dropzone">
               <div class="dropzone-illustration">
@@ -554,6 +598,7 @@
                 <span class="btn-text">⚡ Send Selected Files</span>
                 <span class="btn-spinner"></span>
               </button>
+              <div id="sendTargetHint" class="send-target-hint">Connect a device in Device Connection to send any-to-any</div>
             </div>
           </section>
 
@@ -805,10 +850,41 @@
 
             <!-- Tab 1: Wi-Fi / Hotspot Panel -->
             <div id="wifiModePanel" class="conn-panel active">
-              <p class="card-subtitle">Connect to a receiver device on the same local network</p>
+              <div id="deviceRoleBanner" class="device-role-banner">
+                <span id="deviceRoleIcon">💻</span>
+                <span id="deviceRoleText">Detecting current device...</span>
+              </div>
 
-              <div class="connect-form">
-                <label class="input-label" for="peerIp">Receiver IP Address</label>
+              <!-- Connected & Nearby Devices (Any-to-Any) -->
+              <div class="wifi-devices-header">
+                <span class="input-label" style="margin: 0;">Connected Devices (Any ↔ Any)</span>
+                <div style="display: flex; gap: 6px; align-items: center;">
+                  <button id="wifiQuickQrBtn" class="btn btn-secondary btn-xs" type="button" title="Show QR Code to connect iPhone, Android, or any device">📱 QR</button>
+                  <button id="scanWifiDevicesBtn" class="btn btn-secondary btn-xs" type="button" title="Refresh connected devices">🔄 Scan</button>
+                </div>
+              </div>
+              <div id="wifiDevicesContainer" class="usb-devices-box" style="margin-top: 6px;"></div>
+
+              <!-- Active Connected Peer Bidirectional Controls -->
+              <div id="connectedPeerActions" class="connected-peer-actions hidden">
+                <div class="connected-peer-top">
+                  <span id="activePeerDirectionText" class="connected-peer-dir">🔗 Bidirectional link active</span>
+                  <button id="disconnectPeerBtn" class="btn btn-secondary btn-xs" type="button">Disconnect</button>
+                </div>
+                <div class="connected-peer-btns">
+                  <button id="quickSendToPeerBtn" class="btn btn-success btn-sm" type="button">
+                    <span class="btn-text">📤 Send Files from This Device</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                  <button id="requestFilesFromPeerBtn" class="btn btn-primary btn-sm hidden" type="button">
+                    <span class="btn-text">📲 Request Files from Device</span>
+                    <span class="btn-spinner"></span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="connect-form" style="margin-top: 12px;">
+                <label class="input-label" for="peerIp">Connect by IP (Mac / PC / LAN)</label>
                 <div class="connect-input-row">
                   <input id="peerIp" placeholder="e.g. 192.168.1.8" class="ip-input" />
                   <button id="connectPeer" type="button" class="btn btn-primary" style="flex-shrink: 0; min-width: 120px;">
@@ -895,7 +971,7 @@
                       <span class="status-badge status-connected" style="margin-left: auto;">USB Linked</span>
                     </div>
                     <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 8px;">
-                      Share files directly with this iPhone over USB or via native Apple sharing.
+                      Import photos, videos, recordings &amp; app files from iPhone or push files directly over USB.
                     </p>
                     <div id="iosNetworkPill" class="ios-network-pill hidden">
                       <span>⚡ High-Speed Direct USB Link:</span>
@@ -905,10 +981,33 @@
                     </div>
                   </div>
 
+                  <div class="usb-target-row" style="margin-top: 10px;">
+                    <label class="input-label" for="iosTargetDir">Target Folder on iPhone (or App Documents)</label>
+                    <input type="text" id="iosTargetDir" value="/Downloads" class="ip-input" placeholder="/Downloads or app://bundle.id/Documents" />
+                    <div class="quick-path-chips" style="margin-top: 6px;">
+                      <button type="button" class="path-chip ios-target-chip" data-dir="/Downloads">📁 Downloads</button>
+                      <button type="button" class="path-chip ios-target-chip" data-dir="/Books">📚 Books</button>
+                      <button type="button" class="path-chip ios-target-chip" data-dir="/Music">🎵 Music</button>
+                      <button type="button" class="path-chip" id="pickIosAppTargetBtn">📱 Pick App Folder (Files App)</button>
+                    </div>
+                  </div>
+
                   <div class="usb-btn-grid" style="margin-top: 10px;">
                     <button id="sendToIosUsbBtn" class="btn btn-success btn-usb-action" type="button">
-                      <span class="btn-text">⚡ Share Selected Files to iPhone</span>
+                      <span class="btn-text">⚡ Push Selected Files to iPhone</span>
                       <span class="btn-spinner"></span>
+                    </button>
+                    <button id="openIosFilesBtn" class="btn btn-secondary btn-usb-action" type="button">
+                      <span>📂 Browse &amp; Import from iPhone (USB)</span>
+                    </button>
+                    <button id="openIosWebShareQrBtn" class="btn btn-secondary btn-usb-action" type="button" title="Open FlashDrop on iPhone Safari to send Photos, Videos &amp; Files directly from iPhone to Mac Inbox">
+                      <span>📲 Send from iPhone Photos / Files ➔ Mac</span>
+                    </button>
+                  </div>
+
+                  <div style="margin-top: 8px; display: flex; justify-content: flex-end;">
+                    <button id="revealIosFinderBtn" class="btn btn-secondary btn-xs" type="button" title="Reveal selected Outbox files in macOS Finder for AirDrop or Finder sync">
+                      🍏 Reveal in Finder / AirDrop
                     </button>
                   </div>
                 </div>
@@ -1169,7 +1268,7 @@
       <span class="shortcuts-pill-text">for shortcuts</span>
     </button>
 
-    <script src="{{ url_for('static', filename='app.js') }}?v=23" defer></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=24" defer></script>
   </body>
 </html>
 

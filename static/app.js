@@ -1,9 +1,36 @@
+function getOrCreateWebClientId() {
+  try {
+    let cid = sessionStorage.getItem("fd_web_client_id");
+    if (!cid) {
+      cid = `web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem("fd_web_client_id", cid);
+    }
+    return cid;
+  } catch (_) {
+    return `web_${Date.now().toString(36)}`;
+  }
+}
+
 const state = {
   peerIp: "",
   localIp: "",
   tcpPort: 9009,
   localAppPort: 5000,
   localTcpPort: 9009,
+  webClientId: getOrCreateWebClientId(),
+  isHostDevice: true,
+  clientPlatform: "mac",
+  clientLabel: "Mac (Host)",
+  hostName: "Mac",
+  connectedPeerType: null,
+  connectedPeerId: "",
+  connectedPeerLabel: "",
+  detectedClients: [],
+  pendingDeliveries: [],
+  pendingFileRequests: [],
+  _seenDeliveryIds: new Set(),
+  _seenRequestIds: new Set(),
+  _inboxInitialized: false,
   outbox: [],
   selected: new Set(),
   selectedInbox: new Set(),
@@ -26,6 +53,8 @@ const state = {
   selectedUsbDevice: null,
   selectedAndroidRemoteFiles: new Set(),
   currentAndroidRemotePath: "/sdcard/Download",
+  currentIosRemotePath: "/DCIM",
+  remoteBrowserPlatform: "android",
   androidRemoteItems: [],
   tetherFeatureEnabled: true,
   hasBeenTetheredOnce: false,
@@ -437,16 +466,55 @@ function setCurrentFileDetails(name, size) {
 
 function updateConnectionStatus(isConnected, peerIp = null) {
   const badge = byId("connectionStatus");
-  const connectBtn = byId("connectPeer");
+  const actionsBox = byId("connectedPeerActions");
+  const dirText = byId("activePeerDirectionText");
+  const reqBtn = byId("requestFilesFromPeerBtn");
+  const quickSendBtn = byId("quickSendToPeerBtn");
+  const sendBtn = byId("sendFiles");
+  const sendBtnText = sendBtn?.querySelector(".btn-text");
+  const sendTargetHint = byId("sendTargetHint");
+
+  const displayLabel = state.connectedPeerLabel || peerIp || "Peer";
+  const myLabel = state.isHostDevice ? `${state.hostName || "Mac"}` : (state.clientLabel || "This Device");
+
   if (isConnected) {
     if (badge) {
       badge.classList.add("connected");
-      badge.textContent = `✓ Connected to ${peerIp}`;
+      badge.textContent = `✓ ${displayLabel}`;
     }
     const statusIndicator = document.querySelector(".status-indicator");
     if (statusIndicator) {
       statusIndicator.classList.add("active");
       statusIndicator.classList.remove("idle");
+    }
+    if (actionsBox) actionsBox.classList.remove("hidden");
+    if (dirText) {
+      dirText.textContent = `🔗 ${myLabel} ↔ ${displayLabel}`;
+    }
+    if (reqBtn) {
+      if (state.connectedPeerType === "web_peer") {
+        reqBtn.classList.remove("hidden");
+      } else {
+        reqBtn.classList.add("hidden");
+      }
+    }
+    if (quickSendBtn) {
+      const qt = quickSendBtn.querySelector(".btn-text");
+      if (qt) {
+        qt.textContent = state.connectedPeerType === "mac_host"
+          ? "📤 Send Files to Mac Inbox"
+          : `📤 Send Files to ${displayLabel}`;
+      }
+    }
+    if (sendBtnText) {
+      sendBtnText.textContent = state.connectedPeerType === "mac_host"
+        ? "⚡ Send Selected Files to Mac"
+        : `⚡ Send Selected to ${displayLabel}`;
+    }
+    if (sendTargetHint) {
+      sendTargetHint.textContent = state.connectedPeerType === "mac_host"
+        ? `Target: 💻 ${displayLabel} (delivers directly to Mac Received Files)`
+        : `Target: ${displayLabel} (Any-to-Any active)`;
     }
   } else {
     if (badge) {
@@ -458,7 +526,18 @@ function updateConnectionStatus(isConnected, peerIp = null) {
       statusIndicator.classList.remove("active");
       statusIndicator.classList.add("idle");
     }
+    if (actionsBox) actionsBox.classList.add("hidden");
+    if (reqBtn) reqBtn.classList.add("hidden");
+    if (sendBtnText) {
+      sendBtnText.textContent = "⚡ Send Selected Files";
+    }
+    if (sendTargetHint) {
+      sendTargetHint.textContent = state.isHostDevice
+        ? "Select a connected device in Device Connection or plug in USB to send any-to-any"
+        : "Select Mac (Host) or any connected device in Device Connection";
+    }
   }
+  renderWifiDevices();
 }
 
 // Function to update running status
@@ -490,8 +569,13 @@ async function fetchJSON(url, options = {}, timeoutMs = 15000) {
     timerId = setTimeout(() => controller.abort(), timeoutMs);
   }
 
+  const headers = new Headers(options.headers || {});
+  if (state?.webClientId && !headers.has("X-FlashDrop-Client-Id")) {
+    headers.set("X-FlashDrop-Client-Id", state.webClientId);
+  }
+
   try {
-    const response = await fetch(url, { ...options, signal: customSignal });
+    const response = await fetch(url, { ...options, headers, signal: customSignal });
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || "Request failed");
@@ -1020,6 +1104,7 @@ async function refreshInbox() {
   const data = await fetchJSON("/api/inbox");
   const files = data.files || [];
 
+  const prevCount = state.inboxLength || 0;
   const namesInInbox = new Set(files.map((file) => file.name));
   state.selectedInbox.forEach((name) => {
     if (!namesInInbox.has(name)) {
@@ -1033,7 +1118,11 @@ async function refreshInbox() {
   if (state._lastInboxKey !== inboxKey) {
     state._lastInboxKey = inboxKey;
     renderInbox(state.inboxFiles);
+    if (state._inboxInitialized && files.length > prevCount && state.currentOperation !== "receive") {
+      Toast.success(`📥 Received ${files.length - prevCount} new file(s) in Inbox!`);
+    }
   }
+  state._inboxInitialized = true;
 }
 
 function startInboxAutoRefresh() {
@@ -1491,10 +1580,11 @@ function handleGlobalShortcuts(e) {
     return;
   }
 
-  // P or p -> Push selected files to Android phone
+  // P or p -> Push selected files to connected USB phone (Android or iPhone)
   if (key === "p" || key === "P") {
     e.preventDefault();
-    const pushBtn = byId("sendToAndroidUsbBtn");
+    const isIos = state.selectedUsbDevice?.platform === "ios";
+    const pushBtn = byId(isIos ? "sendToIosUsbBtn" : "sendToAndroidUsbBtn");
     if (pushBtn && !pushBtn.disabled) {
       pushBtn.click();
     } else {
@@ -1504,10 +1594,11 @@ function handleGlobalShortcuts(e) {
     return;
   }
 
-  // B or b -> Browse Android phone storage
+  // B or b -> Browse connected USB phone storage (Android or iPhone)
   if (key === "b" || key === "B") {
     e.preventDefault();
-    const browseBtn = byId("openAndroidFilesBtn");
+    const isIos = state.selectedUsbDevice?.platform === "ios";
+    const browseBtn = byId(isIos ? "openIosFilesBtn" : "openAndroidFilesBtn");
     if (browseBtn) {
       browseBtn.click();
     } else {
@@ -1765,7 +1856,7 @@ async function uploadSelected(files) {
   }
 }
 
-async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallCompletedCount, totalFiles, overallTotalBytes, overallUploadedBytesRef) {
+async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallCompletedCount, totalFiles, overallTotalBytes, overallUploadedBytesRef, uploadUrl = "/api/upload") {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     fileBatch.forEach((f) => form.append("files", f));
@@ -1832,7 +1923,10 @@ async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallComp
       reject(new Error("Upload cancelled"));
     });
 
-    xhr.open("POST", "/api/upload", true);
+    xhr.open("POST", uploadUrl, true);
+    if (state?.webClientId) {
+      xhr.setRequestHeader("X-FlashDrop-Client-Id", state.webClientId);
+    }
     xhr.send(form);
   });
 }
@@ -1840,6 +1934,52 @@ async function uploadBatchFiles(fileBatch, batchIndex, totalBatches, overallComp
 function clearUploadingPlaceholders() {
   state.outbox = state.outbox.filter((item) => item.status !== "uploading");
   renderOutbox();
+}
+
+function applyPeerConnection(res, fallbackIp = "") {
+  state.peerIp = res.peer_ip || fallbackIp;
+  state.peerAppPort = res.peer ? res.peer.app_port : 5000;
+  state.peerTcpPort = res.peer ? res.peer.tcp_port : 9009;
+  state.connectedPeerType = res.peer_type || (res.tcp_connected ? "tcp_peer" : "web_peer");
+  state.connectedPeerId = res.client_id || "";
+  state.connectedPeerLabel = res.peer_label || state.peerIp;
+  updateConnectionStatus(true, state.peerIp);
+}
+
+function disconnectPeer() {
+  state.peerIp = "";
+  state.connectedPeerType = null;
+  state.connectedPeerId = "";
+  state.connectedPeerLabel = "";
+  updateConnectionStatus(false);
+  Toast.info("🔌 Disconnected from peer");
+}
+
+async function connectToDeviceTarget(target) {
+  const payload = {
+    peer_type: target.peerType || "",
+    ip: target.ip || "",
+    peer_ip: target.ip || "",
+    client_id: target.clientId || "",
+  };
+  try {
+    const res = await fetchJSON("/api/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      if (target.label && !res.peer_label) res.peer_label = target.label;
+      applyPeerConnection(res, target.ip);
+      const ipInput = byId("peerIp");
+      if (ipInput && res.peer_ip) ipInput.value = res.peer_ip;
+      Toast.success(`✓ Connected to ${state.connectedPeerLabel}`);
+    } else {
+      Toast.error(res.error || "Could not connect to device");
+    }
+  } catch (err) {
+    Toast.error(`Connection failed: ${err.message}`);
+  }
 }
 
 async function connectPeer() {
@@ -1875,16 +2015,17 @@ async function connectPeer() {
     });
 
     if (res.ok) {
-      state.peerIp = res.peer_ip || cleanIp;
-      state.peerAppPort = res.peer ? res.peer.app_port : (customPort || 5000);
-      state.peerTcpPort = res.peer ? res.peer.tcp_port : 9009;
-      updateConnectionStatus(true, state.peerIp);
-      Toast.success(`Connected to peer ${state.peerIp}`);
+      applyPeerConnection(res, cleanIp);
+      Toast.success(`Connected to ${state.connectedPeerLabel}`);
     } else {
-      updateConnectionStatus(false);
+      disconnectPeer();
       Toast.error(`Connection failed: ${res.error || "Peer unreachable"}`);
     }
   } catch (err) {
+    state.peerIp = "";
+    state.connectedPeerType = null;
+    state.connectedPeerId = "";
+    state.connectedPeerLabel = "";
     updateConnectionStatus(false);
     Toast.error(`Connection failed: ${err.message}`);
   } finally {
@@ -1892,52 +2033,15 @@ async function connectPeer() {
   }
 }
 
-async function sendFiles() {
-  if (state.currentOperation === "send" || state.currentOperation === "upload") {
-    Toast.info("A transfer is already in progress.");
-    return;
-  }
-
-  const selectedItems = state.outbox.filter((item) =>
-    state.selected.has(item.file_id),
-  );
-
-  // If in USB mode or if a USB device is selected and no Wi-Fi peer is connected, route directly to USB
-  if (state.connectionMode === "usb" || (!state.peerIp && state.selectedUsbDevice)) {
-    if (!state.selectedUsbDevice) {
-      Toast.error("No USB device selected. Please select a connected mobile device.");
-      return;
-    }
-    if (selectedItems.length === 0) {
-      Toast.error("Select at least one file from Outbox to send.");
-      return;
-    }
-    if (state.selectedUsbDevice.platform === "android") {
-      return await sendSelectedToAndroid();
-    } else {
-      return await sendSelectedToIos();
-    }
-  }
-
-  if (!state.peerIp) {
-    Toast.error("Connect to a peer first.");
-    return;
-  }
-
-  if (selectedItems.length === 0) {
-    Toast.error("Select at least one file from Outbox to send.");
-    return;
-  }
-
+async function deliverOutboxItemsToPeer(selectedItems) {
+  const totalFiles = selectedItems.length;
+  const totalBytes = selectedItems.reduce((sum, item) => sum + (item.size || 0), 0);
 
   cancelPendingTransferStatusReset();
   state.currentOperation = "send";
   state.transferStartTime = Date.now();
   state.cancelRequested = false;
-  state.transferTotalSize = selectedItems.reduce(
-    (sum, item) => sum + (item.size || 0),
-    0,
-  );
+  state.transferTotalSize = totalBytes;
 
   const statusIndicator = document.querySelector(".status-indicator");
   if (statusIndicator) {
@@ -1950,6 +2054,43 @@ async function sendFiles() {
   updateRunningStatus(true);
 
   try {
+    if (state.connectedPeerType === "mac_host") {
+      const res = await fetchJSON("/api/transfer-to-inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_ids: selectedItems.map((i) => i.file_id) }),
+      });
+      if (!res.ok) throw new Error(res.error || "Transfer to Mac Inbox failed");
+      state.selected.clear();
+      renderOutbox();
+      await refreshInbox().catch(() => {});
+      playSuccessChime();
+      markTransferCompleted(totalBytes, totalFiles, `Sent ${totalFiles} file(s) to Mac Inbox (${fmtBytes(totalBytes)})`);
+      Toast.success(`🎉 Sent ${totalFiles} file(s) directly to Mac Received Files!`);
+      return true;
+    }
+
+    if (state.connectedPeerType === "web_peer") {
+      const myLabel = state.isHostDevice ? `${state.hostName || "Mac"} (Mac Host)` : (state.clientLabel || "Peer");
+      const res = await fetchJSON("/api/peer/send-to-client", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_client_id: state.connectedPeerId,
+          target_ip: state.peerIp,
+          file_ids: selectedItems.map((i) => i.file_id),
+          sender_label: myLabel,
+        }),
+      });
+      if (!res.ok) throw new Error(res.error || "Send to connected device failed");
+      state.selected.clear();
+      renderOutbox();
+      playSuccessChime();
+      markTransferCompleted(totalBytes, totalFiles, `Sent ${totalFiles} file(s) to ${state.connectedPeerLabel}`);
+      Toast.success(`📤 Sent ${totalFiles} file(s) to ${state.connectedPeerLabel}!`);
+      return true;
+    }
+
     const res = await fetchJSON("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1971,7 +2112,7 @@ async function sendFiles() {
       updateRunningStatus(false);
       Toast.error(`Send failed: ${res.error}`);
       setStatus(`Send failed: ${res.error}`);
-      return;
+      return false;
     }
 
     state.transferId = res.transfer_id;
@@ -1981,12 +2122,155 @@ async function sendFiles() {
     state.selected.clear();
     renderOutbox();
     monitorTransfer();
+    return true;
   } catch (err) {
     Toast.error(`Send failed: ${err.message}`);
     updateRunningStatus(false);
+    return false;
   } finally {
+    if (state.connectedPeerType === "mac_host" || state.connectedPeerType === "web_peer") {
+      state.currentOperation = null;
+      updateRunningStatus(false);
+    }
     setButtonLoading(sendBtn, false);
   }
+}
+
+async function sendFilesDirectlyFromDevice(files) {
+  if (!files || !files.length) return;
+  if (!state.peerIp && !state.connectedPeerType) {
+    Toast.error("Select a target device in Device Connection first.");
+    return;
+  }
+
+  const fileArray = Array.from(files);
+  const totalFiles = fileArray.length;
+  const totalBytes = fileArray.reduce((sum, f) => sum + f.size, 0);
+
+  cancelPendingTransferStatusReset();
+  state.currentOperation = "upload";
+  state.uploadXhr = null;
+  state.lastProgressPercent = 0;
+  state.transferTotalSize = totalBytes;
+  state.transferStartTime = Date.now();
+
+  const transferDetails = byId("transferDetails");
+  if (transferDetails) transferDetails.style.display = "block";
+  const totalFileSize = byId("totalFileSize");
+  if (totalFileSize) totalFileSize.textContent = fmtBytes(totalBytes);
+  const filesCompleted = byId("filesCompleted");
+  if (filesCompleted) filesCompleted.textContent = `0 / ${totalFiles}`;
+  setCurrentFileDetails(`0 / ${totalFiles} files`, fmtBytes(totalBytes));
+
+  const transferBadge = byId("transferBadge");
+  if (transferBadge) {
+    transferBadge.textContent = "Sending";
+    transferBadge.className = "status-badge status-sending";
+  }
+  updateRunningStatus(true);
+  const cancelBtn = byId("cancelTransfer");
+  if (cancelBtn) cancelBtn.disabled = false;
+  showTransferProgress();
+
+  const directToInbox = state.connectedPeerType === "mac_host";
+  const uploadUrl = directToInbox ? "/api/upload-to-inbox" : "/api/upload";
+  const targetName = state.connectedPeerLabel || state.peerIp || "Device";
+  Toast.info(`📤 Sending ${totalFiles} file(s) to ${targetName}...`);
+
+  const BATCH_SIZE = 20;
+  const batches = [];
+  for (let i = 0; i < totalFiles; i += BATCH_SIZE) {
+    batches.push(fileArray.slice(i, i + BATCH_SIZE));
+  }
+
+  let completedCount = 0;
+  const overallUploadedBytes = { value: 0 };
+  const uploadedRecords = [];
+
+  for (let bIndex = 0; bIndex < batches.length; bIndex++) {
+    const currentBatch = batches[bIndex];
+    try {
+      const batchFiles = await uploadBatchFiles(
+        currentBatch,
+        bIndex + 1,
+        batches.length,
+        completedCount,
+        totalFiles,
+        totalBytes,
+        overallUploadedBytes,
+        uploadUrl,
+      );
+      completedCount += currentBatch.length;
+      if (filesCompleted) filesCompleted.textContent = `${completedCount} / ${totalFiles}`;
+      if (Array.isArray(batchFiles)) uploadedRecords.push(...batchFiles);
+    } catch (err) {
+      state.currentOperation = null;
+      state.uploadXhr = null;
+      updateRunningStatus(false);
+      if (cancelBtn) cancelBtn.disabled = true;
+      Toast.error(`Send failed: ${err.message}`);
+      return;
+    }
+  }
+
+  state.currentOperation = null;
+  state.uploadXhr = null;
+  if (cancelBtn) cancelBtn.disabled = true;
+
+  if (directToInbox) {
+    updateRunningStatus(false);
+    await refreshInbox().catch(() => {});
+    playSuccessChime();
+    markTransferCompleted(totalBytes, totalFiles, `Sent ${totalFiles} file(s) to Mac Inbox (${fmtBytes(totalBytes)})`);
+    Toast.success(`🎉 Sent ${totalFiles} file(s) directly to Mac Received Files!`);
+    return;
+  }
+
+  // Upload finished to Outbox -> deliver straight to connected web_peer / tcp_peer
+  await refreshOutbox().catch(() => {});
+  if (uploadedRecords.length > 0) {
+    await deliverOutboxItemsToPeer(uploadedRecords);
+  }
+}
+
+async function sendFiles() {
+  if (state.currentOperation === "send" || state.currentOperation === "upload") {
+    Toast.info("A transfer is already in progress.");
+    return;
+  }
+
+  const selectedItems = state.outbox.filter((item) =>
+    state.selected.has(item.file_id),
+  );
+
+  // If in USB mode or if a USB device is selected and no Wi-Fi peer is connected, route directly to USB
+  if (state.connectionMode === "usb" || (!state.peerIp && !state.connectedPeerType && state.selectedUsbDevice)) {
+    if (!state.selectedUsbDevice) {
+      Toast.error("No USB device selected. Please select a connected mobile device.");
+      return;
+    }
+    if (selectedItems.length === 0) {
+      Toast.error("Select at least one file from Outbox to send.");
+      return;
+    }
+    if (state.selectedUsbDevice.platform === "android") {
+      return await sendSelectedToAndroid();
+    } else {
+      return await sendSelectedToIos();
+    }
+  }
+
+  if (!state.peerIp && !state.connectedPeerType) {
+    Toast.error("Connect to a peer or Mac in Device Connection first.");
+    return;
+  }
+
+  if (selectedItems.length === 0) {
+    Toast.error("Select at least one file from Outbox to send.");
+    return;
+  }
+
+  return await deliverOutboxItemsToPeer(selectedItems);
 }
 
 function setProgressBubblePosition(pct) {
@@ -2398,6 +2682,232 @@ function configureCopyButton() {
   }
 }
 
+function getPlatformIcon(platform) {
+  if (platform === "iphone" || platform === "ipad" || platform === "ios") return "🍏";
+  if (platform === "android") return "🤖";
+  if (platform === "mac" || platform === "mac_host") return "💻";
+  if (platform === "windows") return "🪟";
+  return "🌐";
+}
+
+function updateDeviceRoleBanner() {
+  const iconEl = byId("deviceRoleIcon");
+  const textEl = byId("deviceRoleText");
+  if (!iconEl || !textEl) return;
+
+  if (state.isHostDevice) {
+    iconEl.textContent = "💻";
+    textEl.textContent = `Host: ${state.hostName || "Mac"} (${state.localIp || "localhost"}) · Any connected device can send & receive`;
+  } else {
+    iconEl.textContent = getPlatformIcon(state.clientPlatform);
+    textEl.textContent = `You are on ${state.clientLabel || "Remote Device"} · Send directly to Mac or any peer`;
+  }
+}
+
+function renderWifiDevices() {
+  const container = byId("wifiDevicesContainer");
+  if (!container) return;
+
+  const targets = [];
+  if (!state.isHostDevice && state.localIp) {
+    targets.push({
+      peerType: "mac_host",
+      clientId: "mac_host",
+      ip: state.localIp,
+      platform: "mac_host",
+      label: `${state.hostName || "Mac"} (Host Inbox)`,
+      subtitle: `Direct Mac Inbox · ${state.localIp}`,
+    });
+  }
+
+  (state.detectedClients || []).forEach((c) => {
+    targets.push({
+      peerType: "web_peer",
+      clientId: c.client_id || "",
+      ip: c.ip || "",
+      platform: c.platform || "browser",
+      label: c.label || "Device",
+      subtitle: `${(c.platform || "browser").toUpperCase()} · ${c.ip}`,
+    });
+  });
+
+  if (targets.length === 0) {
+    const qrUrl = state.localIp ? `http://${state.localIp}:${state.localAppPort || 5000}` : "this Mac's URL";
+    container.innerHTML = `
+      <div class="usb-empty-state" style="padding: 14px 12px;">
+        <div class="usb-empty-icon" style="font-size: 1.5rem;">📱 ↔ 💻</div>
+        <h4 style="margin: 4px 0; font-size: 0.88rem;">No Browser / Mobile Peers Active Yet</h4>
+        <p style="font-size: 0.76rem; color: var(--text-muted); margin: 0;">
+          Open <code>${escapeHtml(qrUrl)}</code> or scan the QR Code on your iPhone, iPad, Android, or another computer to send files any-to-any.
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = targets
+    .map((t, idx) => {
+      const isSelected =
+        (t.peerType === "mac_host" && state.connectedPeerType === "mac_host") ||
+        (t.peerType === "web_peer" &&
+          state.connectedPeerType === "web_peer" &&
+          ((t.clientId && t.clientId === state.connectedPeerId) || t.ip === state.peerIp));
+      const statusBadge = isSelected ? "Connected" : "Ready";
+      const statusClass = isSelected ? "status-connected" : "status-idle";
+      return `
+        <div class="usb-device-card wifi-peer-card ${isSelected ? "selected" : ""}" data-idx="${idx}">
+          <div class="usb-device-info">
+            <span class="usb-device-icon">${getPlatformIcon(t.platform)}</span>
+            <div class="usb-device-meta">
+              <h4>${escapeHtml(t.label)}</h4>
+              <span>${escapeHtml(t.subtitle)}</span>
+            </div>
+          </div>
+          <span class="status-badge ${statusClass}">${statusBadge}</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  container.querySelectorAll(".wifi-peer-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const idx = parseInt(card.getAttribute("data-idx"), 10);
+      const target = targets[idx];
+      if (target) connectToDeviceTarget(target);
+    });
+  });
+}
+
+async function checkDetectedClients(isManual = false) {
+  const scanBtn = byId("scanWifiDevicesBtn");
+  if (isManual && scanBtn) setButtonLoading(scanBtn, true);
+  try {
+    const data = await fetchJSON(`/api/network/detected-clients?client_id=${encodeURIComponent(state.webClientId)}`, {}, 5000);
+    if (data && data.ok) {
+      if (data.mac_ip) state.localIp = data.mac_ip;
+      if (data.host_name) state.hostName = data.host_name;
+      if (typeof data.is_host_device === "boolean") state.isHostDevice = data.is_host_device;
+      state.detectedClients = data.clients || [];
+      updateDeviceRoleBanner();
+      renderWifiDevices();
+      if (isManual) {
+        const count = state.detectedClients.length + (state.isHostDevice ? 0 : 1);
+        Toast.info(count > 0 ? `📶 Found ${count} available peer(s)` : "📶 No other browser peers detected yet");
+      }
+    }
+  } catch (err) {
+    if (isManual) Toast.error(`Scan failed: ${err.message}`);
+  } finally {
+    if (isManual && scanBtn) setButtonLoading(scanBtn, false);
+  }
+}
+
+function renderIncomingDeliveries(deliveries) {
+  state.pendingDeliveries = deliveries || [];
+  const banner = byId("incomingWebTransferBanner");
+  const listEl = byId("incomingWebFilesList");
+  const titleEl = byId("incomingPeerTitle");
+  const subEl = byId("incomingPeerSubtitle");
+  if (!banner || !listEl) return;
+
+  if (!state.pendingDeliveries.length) {
+    banner.classList.add("hidden");
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const latest = state.pendingDeliveries[state.pendingDeliveries.length - 1];
+  if (titleEl) titleEl.textContent = `Incoming from ${latest.sender_label || "Peer"}`;
+
+  const allFiles = [];
+  state.pendingDeliveries.forEach((dlv) => {
+    (dlv.files || []).forEach((f) => {
+      allFiles.push({ ...f, delivery_id: dlv.delivery_id, sender_label: dlv.sender_label });
+    });
+  });
+
+  if (subEl) subEl.textContent = `${allFiles.length} file(s) ready to save to this device`;
+
+  listEl.innerHTML = allFiles
+    .map((f) => `
+      <li>
+        <div class="file-info">
+          <span class="file-badge-type badge-default">📄 FILE</span>
+          <span style="font-weight: 600;">${escapeHtml(f.name)} (${fmtBytes(f.size)})</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs incoming-save-one-btn" data-url="${escapeHtml(f.download_url)}" data-name="${escapeHtml(f.name)}">
+          📥 Save
+        </button>
+      </li>
+    `)
+    .join("");
+
+  listEl.querySelectorAll(".incoming-save-one-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const url = btn.getAttribute("data-url");
+      const fname = btn.getAttribute("data-name");
+      if (url) triggerDownload(url, fname);
+    });
+  });
+
+  banner.classList.remove("hidden");
+
+  let hasNew = false;
+  state.pendingDeliveries.forEach((d) => {
+    if (!state._seenDeliveryIds.has(d.delivery_id)) {
+      state._seenDeliveryIds.add(d.delivery_id);
+      hasNew = true;
+    }
+  });
+  if (hasNew) {
+    playSuccessChime();
+    Toast.success(`📥 Incoming ${allFiles.length} file(s) from ${latest.sender_label || "Peer"}!`);
+  }
+}
+
+function renderFileRequests(reqs) {
+  state.pendingFileRequests = reqs || [];
+  const banner = byId("fileRequestBanner");
+  const titleEl = byId("fileRequestTitle");
+  const subEl = byId("fileRequestSubtitle");
+  if (!banner) return;
+
+  if (!state.pendingFileRequests.length) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const latest = state.pendingFileRequests[state.pendingFileRequests.length - 1];
+  if (titleEl) titleEl.textContent = `${latest.requester_label || "Mac"} is requesting files`;
+  if (subEl) subEl.textContent = "Tap 'Choose & Send Files' to pick photos, videos, or files on this device";
+  banner.classList.remove("hidden");
+
+  if (!state._seenRequestIds.has(latest.request_id)) {
+    state._seenRequestIds.add(latest.request_id);
+    Toast.info(`📲 ${latest.requester_label || "Mac"} requested files from this device`);
+  }
+}
+
+async function sendWebPeerHeartbeat() {
+  try {
+    const res = await fetchJSON("/api/network/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: state.webClientId,
+        platform: state.clientPlatform,
+        label: state.clientLabel,
+      }),
+    }, 4000);
+    if (res && res.ok) {
+      renderIncomingDeliveries(res.incoming || []);
+      renderFileRequests(res.file_requests || []);
+    }
+  } catch (_) {
+    // Ignore transient heartbeat errors
+  }
+}
+
 async function bootstrap() {
   // Immediately scan USB devices and tether status on startup without waiting for network
   scanUsbDevices(false).catch(() => {});
@@ -2409,6 +2919,11 @@ async function bootstrap() {
       state.localIp = data.ip;
       state.localAppPort = data.app_port;
       state.localTcpPort = data.tcp_port;
+      state.hostName = data.host_name || "Mac";
+      state.isHostDevice = data.is_host_device !== undefined ? Boolean(data.is_host_device) : true;
+      state.clientPlatform = data.client_platform || (state.isHostDevice ? "mac" : "browser");
+      state.clientLabel = data.client_label || (state.isHostDevice ? `${state.hostName} (Mac Host)` : "Browser Device");
+
       const isOffline = Boolean(data.is_offline || data.ip === "127.0.0.1");
       const hostUrl = `http://${data.ip}:${data.app_port}`;
       const localUrlEl = byId("localUrl");
@@ -2433,10 +2948,23 @@ async function bootstrap() {
         `;
         urlListDiv.appendChild(urlItem);
       }
+
+      updateDeviceRoleBanner();
+      // Auto-connect remote devices (like iPhone Safari) to Host Mac so iPhone -> Mac works immediately
+      if (!state.isHostDevice && !state.peerIp) {
+        state.peerIp = data.ip;
+        state.connectedPeerType = "mac_host";
+        state.connectedPeerId = "mac_host";
+        state.connectedPeerLabel = `${state.hostName} (Mac Host)`;
+        updateConnectionStatus(true, data.ip);
+      }
     }
   } catch (err) {
     console.debug("Local network info not available offline:", err);
   }
+
+  checkDetectedClients(false).catch(() => {});
+  sendWebPeerHeartbeat().catch(() => {});
 
   try { await refreshOutbox(); } catch (_) {}
   try { await refreshInbox(); } catch (_) {}
@@ -2578,7 +3106,7 @@ async function scanUsbDevices(isManual = false) {
   }
 }
 
-function renderUsbDevices(data, forceRender = false) {
+function renderUsbDevices(data, forceRender = false, skipTetherSync = false) {
   const container = byId("usbDevicesContainer");
   const actionsArea = byId("usbActionsArea");
   const selectEl = byId("usbDeviceSelect");
@@ -2622,6 +3150,7 @@ function renderUsbDevices(data, forceRender = false) {
     actionsArea.classList.add("hidden");
     state.selectedUsbSerial = "";
     state.selectedUsbDevice = null;
+    updateTetherDeviceDisplay();
 
     if (state.connectionMode === "usb") {
       const badge = byId("connectionStatus");
@@ -2678,10 +3207,10 @@ function renderUsbDevices(data, forceRender = false) {
     ? state.selectedUsbSerial
     : devices[0].serial;
 
-  selectUsbDevice(targetSerial, data);
+  selectUsbDevice(targetSerial, data, skipTetherSync);
 }
 
-function selectUsbDevice(serial, dataContext = null) {
+function selectUsbDevice(serial, dataContext = null, skipTetherSync = false) {
   state.selectedUsbSerial = serial;
   const dev = state.usbDevices.find((d) => d.serial === serial) || state.usbDevices[0];
   state.selectedUsbDevice = dev;
@@ -2750,7 +3279,9 @@ function selectUsbDevice(serial, dataContext = null) {
     }
   }
 
-  checkTetheringStatus();
+  if (!skipTetherSync) {
+    checkTetheringStatus();
+  }
 }
 
 async function sendSelectedToAndroid() {
@@ -2826,7 +3357,7 @@ async function sendSelectedToAndroid() {
     const transferId = res.transfer_id;
     state.usbTransferId = transferId;
 
-    await monitorUsbTransfer(transferId, totalTransferBytes, totalCount, targetDir);
+    await monitorUsbTransfer(transferId, totalTransferBytes, totalCount, targetDir, "android");
   } catch (err) {
     console.error("USB send error:", err);
     Toast.error(`Transfer error: ${err.message}`);
@@ -2839,14 +3370,15 @@ async function sendSelectedToAndroid() {
   }
 }
 
-async function monitorUsbTransfer(transferId, totalBytes, totalCount, targetDir) {
+async function monitorUsbTransfer(transferId, totalBytes, totalCount, targetDir, platform = "android") {
+  const apiPrefix = `/api/usb/${platform === "ios" ? "ios" : "android"}`;
   return new Promise((resolve) => {
     let checkInterval = null;
     checkInterval = setInterval(async () => {
       if (state.cancelRequested) {
         clearInterval(checkInterval);
         try {
-          await fetchJSON("/api/usb/android/cancel", {
+          await fetchJSON(`${apiPrefix}/cancel`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ transfer_id: transferId }),
@@ -2858,7 +3390,7 @@ async function monitorUsbTransfer(transferId, totalBytes, totalCount, targetDir)
       }
 
       try {
-        const res = await fetchJSON(`/api/usb/android/transfer-status?id=${encodeURIComponent(transferId)}`);
+        const res = await fetchJSON(`${apiPrefix}/transfer-status?id=${encodeURIComponent(transferId)}`);
         if (!res || !res.ok || !res.transfer) {
           clearInterval(checkInterval);
           resolve();
@@ -2951,11 +3483,92 @@ async function sendSelectedToIos() {
   const dev = state.selectedUsbDevice;
   const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
   if (!selectedItems.length) {
+    Toast.error("Select at least one file from Outbox to send to iPhone.");
+    return;
+  }
+
+  // Prefer direct USB push when pymobiledevice3 is ready and a USB target path is set
+  const targetDir = byId("iosTargetDir")?.value?.trim() || "/Downloads";
+  if (dev && dev.platform === "ios" && dev.usb_file_transfer_ready !== false) {
+    const btn = byId("sendToIosUsbBtn");
+    const mainSendBtn = byId("sendFiles");
+    if (btn) setButtonLoading(btn, true);
+    if (mainSendBtn) setButtonLoading(mainSendBtn, true);
+
+    state.currentOperation = "send";
+    state.cancelRequested = false;
+    state.transferStartTime = Date.now();
+
+    showTransferProgress();
+    const topBadge = byId("transferBadge");
+    if (topBadge) {
+      topBadge.textContent = "iPhone USB Sending";
+      topBadge.className = "status-badge status-active";
+      topBadge.style.background = "#10b981";
+      topBadge.style.color = "#ffffff";
+    }
+
+    const totalCount = selectedItems.length;
+    const totalTransferBytes = selectedItems.reduce((sum, f) => sum + (f.size || 0), 0);
+
+    const transferDetails = byId("transferDetails");
+    if (transferDetails) transferDetails.style.display = "block";
+    const totalFileSizeEl = byId("totalFileSize");
+    if (totalFileSizeEl) totalFileSizeEl.textContent = fmtBytes(totalTransferBytes);
+    const currentFileSizeEl = byId("currentFileSize");
+    if (currentFileSizeEl) currentFileSizeEl.textContent = `0 B / ${fmtBytes(totalTransferBytes)} (0%)`;
+    const filesCompletedEl = byId("filesCompleted");
+    if (filesCompletedEl) filesCompletedEl.textContent = `0 / ${totalCount}`;
+    const cancelBtn = byId("cancelTransfer");
+    if (cancelBtn) cancelBtn.disabled = false;
+    const filenameEl = byId("currentFileName");
+    if (filenameEl) filenameEl.textContent = selectedItems[0]?.name || "Transferring...";
+
+    try {
+      const res = await fetchJSON("/api/usb/ios/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serial: dev.serial,
+          file_ids: selectedItems.map((f) => f.file_id),
+          target_dir: targetDir,
+        }),
+      });
+
+      if (!res || !res.ok) {
+        Toast.error(res?.error || "Failed to start transfer to iPhone.");
+        markTransferCompleted(0, 0);
+        return;
+      }
+
+      const transferId = res.transfer_id;
+      state.usbTransferId = transferId;
+      await monitorUsbTransfer(transferId, totalTransferBytes, totalCount, targetDir, "ios");
+      return;
+    } catch (err) {
+      Toast.error(`iPhone USB transfer failed: ${err.message}`);
+      markTransferCompleted(0, 0);
+      return;
+    } finally {
+      if (btn) setButtonLoading(btn, false);
+      if (mainSendBtn) setButtonLoading(mainSendBtn, false);
+      state.currentOperation = null;
+      state.usbTransferId = null;
+    }
+  }
+
+  return revealSelectedInFinderForIos();
+}
+
+async function revealSelectedInFinderForIos() {
+  const dev = state.selectedUsbDevice;
+  const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
+  if (!selectedItems.length) {
     Toast.error("Select at least one file from Outbox to share with iPhone.");
     return;
   }
 
-  const btn = byId("sendToIosUsbBtn");
+  const btn = byId("revealIosFinderBtn") || byId("sendToIosUsbBtn");
   const mainSendBtn = byId("sendFiles");
   if (btn) setButtonLoading(btn, true);
   if (mainSendBtn) setButtonLoading(mainSendBtn, true);
@@ -2990,20 +3603,53 @@ async function sendSelectedToIos() {
   }
 }
 
-function openAndroidFilesModal() {
+function openRemoteFilesModal(platform = "android", initialPath = null) {
   const dev = state.selectedUsbDevice;
-  if (!dev || dev.platform !== "android") {
-    Toast.error("Please select an Android device first.");
+  if (!dev || dev.platform !== platform) {
+    Toast.error(`Please select a connected ${platform === "ios" ? "iPhone" : "Android"} device first.`);
     return;
   }
+
+  state.remoteBrowserPlatform = platform;
 
   const modal = byId("androidFilesModal");
   if (!modal) return;
   modal.classList.remove("hidden");
 
+  const iconEl = byId("remoteFilesModalIcon");
+  const titleEl = byId("androidFilesModalTitle");
+  const loadingTextEl = byId("androidFilesLoadingText");
+  const androidChips = byId("androidQuickChips");
+  const iosChips = byId("iosQuickChips");
   const pathInput = byId("androidPathInput");
-  const currentPath = pathInput?.value?.trim() || "/sdcard";
-  loadAndroidRemoteDirectory(currentPath);
+
+  if (platform === "ios") {
+    if (iconEl) iconEl.textContent = "🍏";
+    if (titleEl) titleEl.textContent = `Browse iPhone Storage (${dev.name || "iPhone"})`;
+    if (loadingTextEl) loadingTextEl.textContent = "Reading files from iPhone over USB...";
+    if (androidChips) androidChips.classList.add("hidden");
+    if (iosChips) iosChips.classList.remove("hidden");
+    if (pathInput) pathInput.placeholder = "/DCIM or /Apps";
+    const startPath = initialPath || state.currentIosRemotePath || "/DCIM";
+    loadAndroidRemoteDirectory(startPath);
+  } else {
+    if (iconEl) iconEl.textContent = "🤖";
+    if (titleEl) titleEl.textContent = "Browse Android Device Storage";
+    if (loadingTextEl) loadingTextEl.textContent = "Reading files from Android device...";
+    if (androidChips) androidChips.classList.remove("hidden");
+    if (iosChips) iosChips.classList.add("hidden");
+    if (pathInput) pathInput.placeholder = "/sdcard";
+    const startPath = initialPath || state.currentAndroidRemotePath || "/sdcard";
+    loadAndroidRemoteDirectory(startPath);
+  }
+}
+
+function openAndroidFilesModal() {
+  openRemoteFilesModal("android");
+}
+
+function openIosFilesModal(initialPath = null) {
+  openRemoteFilesModal("ios", initialPath);
 }
 
 function closeAndroidFilesModal() {
@@ -3017,33 +3663,55 @@ function renderAndroidBreadcrumbs(path) {
   if (!container) return;
   container.innerHTML = "";
 
-  const clean = (path || "/sdcard").replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+  const isIos = state.remoteBrowserPlatform === "ios";
+  const raw = (path || (isIos ? "/DCIM" : "/sdcard")).trim();
   const crumbs = [];
 
-  if (clean === "/") {
-    crumbs.push({ label: "💾 Root (/)", path: "/" });
-  } else if (clean.startsWith("/sdcard")) {
-    crumbs.push({ label: "📱 Internal Storage", path: "/sdcard" });
-    const rest = clean.slice("/sdcard".length).replace(/^\//, "");
-    if (rest) {
-      let currentSub = "/sdcard";
-      rest.split("/").forEach((seg) => {
+  if (isIos && raw.startsWith("app://")) {
+    crumbs.push({ label: "💾 Media Root", path: "/" });
+    crumbs.push({ label: "📱 Apps", path: "/Apps" });
+    const rest = raw.slice("app://".length).replace(/^\/+/, "");
+    const segs = rest.split("/").filter(Boolean);
+    if (segs.length > 0) {
+      const bundleId = segs[0];
+      let curSub = "";
+      if (segs.length === 1) {
+        crumbs.push({ label: bundleId, path: `app://${bundleId}/Documents` });
+      } else {
+        segs.slice(1).forEach((seg, idx) => {
+          curSub += "/" + seg;
+          const label = idx === 0 ? `${bundleId} (${seg})` : seg;
+          crumbs.push({ label, path: `app://${bundleId}${curSub}` });
+        });
+      }
+    }
+  } else {
+    const clean = raw.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+    if (clean === "/") {
+      crumbs.push({ label: isIos ? "💾 Media Root (/)" : "💾 Root (/)", path: "/" });
+    } else if (!isIos && clean.startsWith("/sdcard")) {
+      crumbs.push({ label: "📱 Internal Storage", path: "/sdcard" });
+      const rest = clean.slice("/sdcard".length).replace(/^\//, "");
+      if (rest) {
+        let currentSub = "/sdcard";
+        rest.split("/").forEach((seg) => {
+          if (!seg) return;
+          currentSub += "/" + seg;
+          crumbs.push({ label: seg, path: currentSub });
+        });
+      }
+    } else {
+      let currentSub = "";
+      clean.split("/").forEach((seg, idx) => {
+        if (!seg && idx === 0) {
+          crumbs.push({ label: isIos ? "💾 Media Root" : "💾 Root", path: "/" });
+          return;
+        }
         if (!seg) return;
         currentSub += "/" + seg;
         crumbs.push({ label: seg, path: currentSub });
       });
     }
-  } else {
-    let currentSub = "";
-    clean.split("/").forEach((seg, idx) => {
-      if (!seg && idx === 0) {
-        crumbs.push({ label: "💾 Root", path: "/" });
-        return;
-      }
-      if (!seg) return;
-      currentSub += "/" + seg;
-      crumbs.push({ label: seg, path: currentSub });
-    });
   }
 
   crumbs.forEach((crumb, idx) => {
@@ -3069,15 +3737,20 @@ function renderAndroidBreadcrumbs(path) {
 }
 
 async function loadAndroidRemoteDirectory(path) {
+  const platform = state.remoteBrowserPlatform || "android";
   const dev = state.selectedUsbDevice;
-  if (!dev || dev.platform !== "android") return;
+  if (!dev || dev.platform !== platform) return;
 
   const loadingEl = byId("androidFilesLoading");
   const listEl = byId("androidFilesList");
   if (loadingEl) loadingEl.style.display = "block";
   if (listEl) listEl.innerHTML = "";
 
-  state.currentAndroidRemotePath = path;
+  if (platform === "ios") {
+    state.currentIosRemotePath = path;
+  } else {
+    state.currentAndroidRemotePath = path;
+  }
   state.selectedAndroidRemoteFiles.clear();
   updateAndroidSelectedCount();
 
@@ -3086,7 +3759,8 @@ async function loadAndroidRemoteDirectory(path) {
   renderAndroidBreadcrumbs(path);
 
   // Highlight active quick chip
-  document.querySelectorAll(".quick-path-chips .path-chip").forEach((chip) => {
+  const chipsContainerId = platform === "ios" ? "iosQuickChips" : "androidQuickChips";
+  document.querySelectorAll(`#${chipsContainerId} .path-chip`).forEach((chip) => {
     if (chip.getAttribute("data-path") === path) {
       chip.classList.add("active");
     } else {
@@ -3096,11 +3770,18 @@ async function loadAndroidRemoteDirectory(path) {
 
   try {
     const data = await fetchJSON(
-      `/api/usb/android/files?serial=${encodeURIComponent(dev.serial)}&path=${encodeURIComponent(path)}`,
+      `/api/usb/${platform}/files?serial=${encodeURIComponent(dev.serial)}&path=${encodeURIComponent(path)}`,
     );
 
     if (!data.ok) {
       throw new Error(data.error || "Cannot list directory");
+    }
+
+    if (data.path) {
+      if (platform === "ios") state.currentIosRemotePath = data.path;
+      else state.currentAndroidRemotePath = data.path;
+      if (pathInput) pathInput.value = data.path;
+      renderAndroidBreadcrumbs(data.path);
     }
 
     state.androidParentPath = data.parent_path || null;
@@ -3240,13 +3921,15 @@ function markAndroidListItemCompleted(remotePath) {
 }
 
 async function pullSelectedAndroidFiles() {
+  const platform = state.remoteBrowserPlatform || "android";
   const dev = state.selectedUsbDevice;
-  if (!dev || dev.platform !== "android") return;
+  if (!dev || dev.platform !== platform) return;
 
+  const apiPrefix = `/api/usb/${platform === "ios" ? "ios" : "android"}`;
   const remotePaths = [...state.selectedAndroidRemoteFiles];
   const totalCount = remotePaths.length;
   if (!totalCount) {
-    Toast.error("Select at least one file from the Android device to import.");
+    Toast.error(`Select at least one file from your ${platform === "ios" ? "iPhone" : "Android device"} to import.`);
     return;
   }
 
@@ -3278,7 +3961,7 @@ async function pullSelectedAndroidFiles() {
   const topDetails = byId("transferDetails");
 
   if (topBadge) {
-    topBadge.textContent = "USB Import";
+    topBadge.textContent = platform === "ios" ? "iPhone USB Import" : "USB Import";
     topBadge.className = "status-badge status-active";
     topBadge.style.background = "#10b981";
     topBadge.style.color = "#fff";
@@ -3293,7 +3976,7 @@ async function pullSelectedAndroidFiles() {
 
   let transferId = null;
   try {
-    const res = await fetchJSON("/api/usb/android/pull", {
+    const res = await fetchJSON(`${apiPrefix}/pull`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3321,7 +4004,7 @@ async function pullSelectedAndroidFiles() {
       cancelBtn.disabled = true;
       cancelBtn.textContent = "Stopping...";
       Toast.info("Canceling import...");
-      await fetchJSON("/api/usb/android/cancel", {
+      await fetchJSON(`${apiPrefix}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ transfer_id: transferId }),
@@ -3334,23 +4017,25 @@ async function pullSelectedAndroidFiles() {
   let isRunning = true;
   let finalStatus = "completed";
   let finalCompleted = 0;
+  let effectiveTotal = totalCount;
 
   while (isRunning) {
     await new Promise((r) => setTimeout(r, 400));
     try {
-      const statusRes = await fetchJSON(`/api/usb/android/transfer-status?id=${encodeURIComponent(transferId)}`);
+      const statusRes = await fetchJSON(`${apiPrefix}/transfer-status?id=${encodeURIComponent(transferId)}`);
       if (!statusRes || !statusRes.ok || !statusRes.transfer) continue;
 
       const t = statusRes.transfer;
+      effectiveTotal = Math.max(t.total_files || 0, totalCount);
       const curIdx = t.current_file_index || 1;
       const curName = t.current_file_name || "";
       const pct = Math.min(100, Math.round(t.pct || 0));
       finalCompleted = t.transferred_count || 0;
-      const remaining = Math.max(0, totalCount - finalCompleted);
+      const remaining = Math.max(0, effectiveTotal - finalCompleted);
       const speedText = t.speed_mbps ? `⚡ ${t.speed_mbps} MB/s` : `⚡ Transferring...`;
 
       // Update live stats in the Modal HUD
-      if (statusEl) statusEl.textContent = `(${curIdx}/${totalCount}) ${curName}`;
+      if (statusEl) statusEl.textContent = `(${curIdx}/${effectiveTotal}) ${curName}`;
       if (speedEl) speedEl.textContent = speedText;
       if (inboxCountEl) inboxCountEl.textContent = String(finalCompleted);
       if (remainingCountEl) remainingCountEl.textContent = String(remaining);
@@ -3358,14 +4043,14 @@ async function pullSelectedAndroidFiles() {
       if (barEl) barEl.style.width = `${pct}%`;
 
       // Update live stats in Top HUD
-      if (topFileName) topFileName.textContent = `📥 (${curIdx}/${totalCount}) ${curName}`;
+      if (topFileName) topFileName.textContent = `📥 (${curIdx}/${effectiveTotal}) ${curName}`;
       if (topSpeedBadge) {
         topSpeedBadge.classList.remove("hidden");
         topSpeedBadge.textContent = speedText;
       }
       if (topBar) topBar.style.width = `${pct}%`;
       if (topProgressPct) topProgressPct.textContent = `${pct}%`;
-      if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${totalCount}`;
+      if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${effectiveTotal}`;
 
       // Mark row visually done in real time
       if (t.transferred && t.transferred.length > 0) {
@@ -3382,11 +4067,13 @@ async function pullSelectedAndroidFiles() {
         isRunning = false;
         finalStatus = t.status;
         if (t.status === "completed") {
-          Toast.success(`🎉 Successfully imported ${finalCompleted} file(s) into Inbox!`);
+          playSuccessChime();
+          const speedNote = t.speed_mbps ? ` at ${t.speed_mbps} MB/s` : "";
+          Toast.success(`🎉 Successfully imported ${finalCompleted} file(s) into Mac Inbox${speedNote}!`);
           if (statusEl) statusEl.textContent = `✅ All ${finalCompleted} file(s) imported into Inbox!`;
         } else if (t.status === "cancelled") {
           Toast.info(`Import stopped. Imported ${finalCompleted} file(s).`);
-          if (statusEl) statusEl.textContent = `Stopped: ${finalCompleted} of ${totalCount} file(s) imported`;
+          if (statusEl) statusEl.textContent = `Stopped: ${finalCompleted} of ${effectiveTotal} file(s) imported`;
         } else {
           Toast.error(t.error || "Import failed.");
           if (statusEl) statusEl.textContent = `Failed: ${t.error || "Unknown error"}`;
@@ -3405,7 +4092,7 @@ async function pullSelectedAndroidFiles() {
 
   if (topBar && finalStatus === "completed") topBar.style.width = "100%";
   if (topProgressPct && finalStatus === "completed") topProgressPct.textContent = "100%";
-  if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${totalCount}`;
+  if (topFilesCompleted) topFilesCompleted.textContent = `${finalCompleted} / ${effectiveTotal}`;
 
   if (btn) setButtonLoading(btn, false);
   setTimeout(() => {
@@ -3421,14 +4108,6 @@ async function pullSelectedAndroidFiles() {
     if (topProgressPct) topProgressPct.classList.add("hidden");
     if (topFileName) topFileName.textContent = "";
   }, 4000);
-
-  if (completedCount > 0) {
-    playSuccessChime();
-    const elapsed = Math.max((Date.now() - startTime) / 1000, 0.1);
-    const speed = ((totalBytes / (1024 * 1024)) / elapsed).toFixed(1);
-    Toast.success(`🎉 Imported ${completedCount} file(s) into Mac Inbox at ${speed} MB/s!`);
-    await refreshInbox();
-  }
 }
 
 // =============================================================================
@@ -3629,15 +4308,26 @@ async function refreshTetheringAndDevices(isManual = false) {
       }
     }
 
-    // Set selected device
-    if (state.tetherPlatform === "ios" && iosDevs.length > 0) {
+    // Synchronize USB device list & selected device (clearing stale device immediately on unplug)
+    state.usbDevices = allDevs;
+    if (allDevs.length === 0) {
+      state.selectedUsbDevice = null;
+      state.selectedUsbSerial = "";
+    } else if (state.tetherPlatform === "ios" && iosDevs.length > 0) {
       state.selectedUsbDevice = iosDevs[0];
+      state.selectedUsbSerial = iosDevs[0].serial;
     } else if (state.tetherPlatform === "android" && androidDevs.length > 0) {
       state.selectedUsbDevice = androidDevs[0];
+      state.selectedUsbSerial = androidDevs[0].serial;
     } else if (res.detected_device) {
       state.selectedUsbDevice = res.detected_device;
+      state.selectedUsbSerial = res.detected_device.serial || "";
+    } else {
+      state.selectedUsbDevice = allDevs[0];
+      state.selectedUsbSerial = allDevs[0].serial || "";
     }
 
+    renderUsbDevices({ all_devices: allDevs }, false, true);
     updateTetherDeviceDisplay();
 
     // Check tethering status
@@ -4924,6 +5614,23 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // Quick target folder chips for iPhone
+  document.querySelectorAll(".ios-target-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const dir = chip.getAttribute("data-dir");
+      const targetInput = byId("iosTargetDir");
+      if (targetInput && dir) {
+        targetInput.value = dir;
+        Toast.info(`iPhone target folder set to ${dir}`);
+      }
+    });
+  });
+
+  const pickIosAppTargetBtn = byId("pickIosAppTargetBtn");
+  if (pickIosAppTargetBtn) {
+    pickIosAppTargetBtn.addEventListener("click", () => openIosFilesModal("/Apps"));
+  }
+
   // Android USB Action Buttons
   const sendToAndroidUsbBtn = byId("sendToAndroidUsbBtn");
   if (sendToAndroidUsbBtn) sendToAndroidUsbBtn.addEventListener("click", sendSelectedToAndroid);
@@ -4937,6 +5644,12 @@ window.addEventListener("DOMContentLoaded", () => {
   // iPhone USB Action Buttons
   const sendToIosUsbBtn = byId("sendToIosUsbBtn");
   if (sendToIosUsbBtn) sendToIosUsbBtn.addEventListener("click", sendSelectedToIos);
+
+  const openIosFilesBtn = byId("openIosFilesBtn");
+  if (openIosFilesBtn) openIosFilesBtn.addEventListener("click", () => openIosFilesModal());
+
+  const revealIosFinderBtn = byId("revealIosFinderBtn");
+  if (revealIosFinderBtn) revealIosFinderBtn.addEventListener("click", revealSelectedInFinderForIos);
 
   const copyIosUrlBtn = byId("copyIosUrlBtn");
   if (copyIosUrlBtn) {
@@ -4966,6 +5679,155 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const openIosWebShareQrBtn = byId("openIosWebShareQrBtn");
+  if (openIosWebShareQrBtn) {
+    openIosWebShareQrBtn.addEventListener("click", () => {
+      const pill = byId("iosNetworkPill");
+      const usbUrl = byId("iosDirectUrl")?.textContent?.trim();
+      if (pill && !pill.classList.contains("hidden") && usbUrl && qrIosUrlBtn) {
+        qrIosUrlBtn.click();
+      } else {
+        byId("openQrBtn")?.click();
+      }
+    });
+  }
+
+  // Any-to-Any Wi-Fi / Browser Device Connection controls
+  const scanWifiDevicesBtn = byId("scanWifiDevicesBtn");
+  if (scanWifiDevicesBtn) {
+    scanWifiDevicesBtn.addEventListener("click", () => checkDetectedClients(true));
+  }
+
+  const wifiQuickQrBtn = byId("wifiQuickQrBtn");
+  if (wifiQuickQrBtn) {
+    wifiQuickQrBtn.addEventListener("click", () => byId("openQrBtn")?.click());
+  }
+
+  const disconnectPeerBtn = byId("disconnectPeerBtn");
+  if (disconnectPeerBtn) {
+    disconnectPeerBtn.addEventListener("click", disconnectPeer);
+  }
+
+  const directSendFileInput = byId("directSendFileInput");
+  if (directSendFileInput) {
+    directSendFileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        sendFilesDirectlyFromDevice(e.target.files);
+        e.target.value = "";
+      }
+    });
+  }
+
+  const quickSendToPeerBtn = byId("quickSendToPeerBtn");
+  if (quickSendToPeerBtn) {
+    quickSendToPeerBtn.addEventListener("click", () => {
+      const selectedItems = state.outbox.filter((item) => state.selected.has(item.file_id));
+      if (selectedItems.length > 0) {
+        sendFiles();
+      } else {
+        byId("directSendFileInput")?.click();
+      }
+    });
+  }
+
+  const requestFilesFromPeerBtn = byId("requestFilesFromPeerBtn");
+  if (requestFilesFromPeerBtn) {
+    requestFilesFromPeerBtn.addEventListener("click", async () => {
+      if (!state.peerIp && !state.connectedPeerId) return;
+      setButtonLoading(requestFilesFromPeerBtn, true);
+      try {
+        const res = await fetchJSON("/api/peer/request-from-client", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target_client_id: state.connectedPeerId,
+            target_ip: state.peerIp,
+          }),
+        });
+        if (res.ok) {
+          Toast.success(`📲 File request sent to ${state.connectedPeerLabel}! Tap 'Choose & Send Files' on that device.`);
+        } else {
+          Toast.error(res.error || "Could not send file request.");
+        }
+      } catch (err) {
+        Toast.error(`Request failed: ${err.message}`);
+      } finally {
+        setButtonLoading(requestFilesFromPeerBtn, false);
+      }
+    });
+  }
+
+  const saveAllIncomingWebBtn = byId("saveAllIncomingWebBtn");
+  if (saveAllIncomingWebBtn) {
+    saveAllIncomingWebBtn.addEventListener("click", () => {
+      const files = [];
+      (state.pendingDeliveries || []).forEach((d) => {
+        (d.files || []).forEach((f) => files.push(f));
+      });
+      files.forEach((f, idx) => {
+        setTimeout(() => {
+          triggerDownload(f.download_url, f.name);
+        }, idx * 250);
+      });
+      if (files.length) {
+        Toast.success(`⬇️ Downloading ${files.length} file(s)...`);
+      }
+    });
+  }
+
+  const dismissIncomingWebBtn = byId("dismissIncomingWebBtn");
+  if (dismissIncomingWebBtn) {
+    dismissIncomingWebBtn.addEventListener("click", async () => {
+      const ids = (state.pendingDeliveries || []).map((d) => d.delivery_id);
+      for (const did of ids) {
+        await fetchJSON("/api/peer/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: state.webClientId, delivery_id: did }),
+        }).catch(() => {});
+      }
+      renderIncomingDeliveries([]);
+    });
+  }
+
+  const fulfillFileRequestBtn = byId("fulfillFileRequestBtn");
+  if (fulfillFileRequestBtn) {
+    fulfillFileRequestBtn.addEventListener("click", async () => {
+      if (!state.connectedPeerType && state.localIp) {
+        state.peerIp = state.localIp;
+        state.connectedPeerType = "mac_host";
+        state.connectedPeerId = "mac_host";
+        state.connectedPeerLabel = `${state.hostName || "Mac"} (Mac Host)`;
+        updateConnectionStatus(true, state.localIp);
+      }
+      byId("directSendFileInput")?.click();
+      const ids = (state.pendingFileRequests || []).map((r) => r.request_id);
+      for (const rid of ids) {
+        await fetchJSON("/api/peer/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: state.webClientId, request_id: rid }),
+        }).catch(() => {});
+      }
+      renderFileRequests([]);
+    });
+  }
+
+  const dismissFileRequestBtn = byId("dismissFileRequestBtn");
+  if (dismissFileRequestBtn) {
+    dismissFileRequestBtn.addEventListener("click", async () => {
+      const ids = (state.pendingFileRequests || []).map((r) => r.request_id);
+      for (const rid of ids) {
+        await fetchJSON("/api/peer/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_id: state.webClientId, request_id: rid }),
+        }).catch(() => {});
+      }
+      renderFileRequests([]);
+    });
+  }
+
   // Android Files Browser Modal controls
   const closeAndroidFilesModalBtn = byId("closeAndroidFilesModal");
   const androidFilesModal = byId("androidFilesModal");
@@ -4979,7 +5841,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const androidRefreshPathBtn = byId("androidRefreshPathBtn");
   if (androidRefreshPathBtn) {
     androidRefreshPathBtn.addEventListener("click", () => {
-      const path = byId("androidPathInput")?.value?.trim() || "/sdcard";
+      const fallback = state.remoteBrowserPlatform === "ios" ? "/DCIM" : "/sdcard";
+      const path = byId("androidPathInput")?.value?.trim() || fallback;
       loadAndroidRemoteDirectory(path);
     });
   }
@@ -4989,7 +5852,8 @@ window.addEventListener("DOMContentLoaded", () => {
     androidPathInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        const path = androidPathInput.value.trim() || "/sdcard";
+        const fallback = state.remoteBrowserPlatform === "ios" ? "/DCIM" : "/sdcard";
+        const path = androidPathInput.value.trim() || fallback;
         loadAndroidRemoteDirectory(path);
       }
     });
@@ -4998,7 +5862,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const androidGoUpBtn = byId("androidGoUpBtn");
   if (androidGoUpBtn) {
     androidGoUpBtn.addEventListener("click", () => {
-      const parent = state.androidParentPath || "/sdcard";
+      const fallback = state.remoteBrowserPlatform === "ios" ? "/" : "/sdcard";
+      const parent = state.androidParentPath || fallback;
       loadAndroidRemoteDirectory(parent);
     });
   }
@@ -5006,6 +5871,19 @@ window.addEventListener("DOMContentLoaded", () => {
   const androidSetTargetBtn = byId("androidSetTargetBtn");
   if (androidSetTargetBtn) {
     androidSetTargetBtn.addEventListener("click", () => {
+      if (state.remoteBrowserPlatform === "ios") {
+        const cur = state.currentIosRemotePath || "/Downloads";
+        if (cur === "/Apps" || cur.startsWith("/DCIM")) {
+          Toast.info("Open a specific App folder under /Apps (or /Downloads) to set it as the send target.");
+          return;
+        }
+        const iosTargetInput = byId("iosTargetDir");
+        if (iosTargetInput) {
+          iosTargetInput.value = cur;
+          Toast.success(`iPhone send target set to ${cur}`);
+        }
+        return;
+      }
       const cur = state.currentAndroidRemotePath || "/sdcard";
       const targetInput = byId("androidTargetDir");
       if (targetInput) {
@@ -5848,12 +6726,16 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Periodic check for detected mobile clients
+  // Periodic check for detected mobile/browser clients & live incoming deliveries
   setInterval(() => {
     if (state.connectionMode === "wifi") {
       checkDetectedClients(false);
     }
-  }, 8000);
+  }, 4000);
+
+  setInterval(() => {
+    sendWebPeerHeartbeat();
+  }, 2500);
 
   bootstrap().catch((err) => {
     Toast.error(err.message);

@@ -149,27 +149,118 @@ def favicon():
     return send_from_directory(os.path.join(app.root_path, "static"), "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
 
-# Track mobile clients visiting FlashDrop on local Wi-Fi
+# Track mobile & browser clients visiting FlashDrop on local Wi-Fi / Hotspot / Tunnel
 RECENT_MOBILE_CLIENTS: Dict[str, Dict[str, Any]] = {}
+WEB_PEER_DELIVERIES: Dict[str, List[Dict[str, Any]]] = {}
+WEB_PEER_REQUESTS: Dict[str, List[Dict[str, Any]]] = {}
+_WEB_PEER_LOCK = threading.RLock()
+
+
+def _get_request_client_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return forwarded or (request.remote_addr or "127.0.0.1")
+
+
+def _detect_client_platform(ua: str) -> tuple[str, str]:
+    low = (ua or "").lower()
+    if "iphone" in low:
+        return "iphone", "iPhone"
+    if "ipad" in low:
+        return "ipad", "iPad"
+    if "android" in low:
+        return "android", "Android Phone"
+    if "macintosh" in low or "mac os x" in low:
+        return "mac", "Mac Browser"
+    if "windows" in low:
+        return "windows", "Windows PC"
+    if "linux" in low:
+        return "linux", "Linux PC"
+    return "browser", "LAN Device"
+
+
+def _get_host_name() -> str:
+    try:
+        name = socket.gethostname().split(".")[0].strip()
+        return name or "Mac"
+    except Exception:
+        return "Mac"
+
+
+def _is_host_request() -> bool:
+    # Requests routed through a reverse proxy/tunnel (X-Forwarded-For) are remote
+    if request.headers.get("X-Forwarded-For"):
+        return False
+    c_ip = request.remote_addr or ""
+    all_mac_ips = set(get_all_local_ips() + [get_local_ip(), "127.0.0.1", "::1"])
+    return c_ip in all_mac_ips
+
+
+def _upsert_web_client(
+    c_ip: str,
+    ua: str,
+    client_id: Optional[str] = None,
+    custom_label: Optional[str] = None,
+    custom_platform: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if not c_ip or _is_host_request():
+        return None
+    platform, default_label = _detect_client_platform(ua)
+    if custom_platform:
+        platform = custom_platform
+    label = (custom_label or "").strip() or default_label
+    is_android = platform == "android"
+    is_ios = platform in ("iphone", "ipad")
+    is_mobile = is_android or is_ios or "mobile" in (ua or "").lower()
+    key = client_id.strip() if client_id and client_id.strip() else f"ip:{c_ip}"
+    entry = {
+        "client_id": key,
+        "ip": c_ip,
+        "platform": platform,
+        "label": label,
+        "is_android": is_android,
+        "is_ios": is_ios,
+        "is_mobile": is_mobile,
+        "last_seen": time.time(),
+    }
+    with _WEB_PEER_LOCK:
+        # Replace IP-only placeholder once the browser checks in with a real client_id
+        if client_id and client_id.strip():
+            RECENT_MOBILE_CLIENTS.pop(f"ip:{c_ip}", None)
+        RECENT_MOBILE_CLIENTS[key] = entry
+    return entry
+
+
+def _list_active_web_clients(exclude_client_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    mac_ip = get_local_ip()
+    all_mac_ips = set(get_all_local_ips() + [mac_ip, "127.0.0.1", "::1"])
+    now = time.time()
+    valid: List[Dict[str, Any]] = []
+    stale_keys: List[str] = []
+    with _WEB_PEER_LOCK:
+        for key, data in list(RECENT_MOBILE_CLIENTS.items()):
+            if now - data.get("last_seen", 0) >= 600:
+                stale_keys.append(key)
+                continue
+            if data.get("ip") in all_mac_ips and not data.get("client_id", "").startswith("web_"):
+                continue
+            if exclude_client_id and data.get("client_id") == exclude_client_id:
+                continue
+            valid.append(dict(data))
+        for k in stale_keys:
+            RECENT_MOBILE_CLIENTS.pop(k, None)
+    valid.sort(key=lambda c: c.get("last_seen", 0), reverse=True)
+    return valid
 
 
 @app.before_request
 def _track_mobile_client():
     try:
-        c_ip = request.remote_addr
-        mac_ip = get_local_ip()
-        if c_ip and c_ip not in ("127.0.0.1", "::1", mac_ip):
-            ua = request.headers.get("User-Agent", "")
-            is_android = "android" in ua.lower()
-            is_mobile = is_android or any(k in ua.lower() for k in ("mobile", "iphone", "ipad"))
-            dev_label = "Android Phone" if is_android else ("Mobile Device" if is_mobile else "LAN Device")
-            RECENT_MOBILE_CLIENTS[c_ip] = {
-                "ip": c_ip,
-                "label": dev_label,
-                "is_android": is_android,
-                "is_mobile": is_mobile,
-                "last_seen": time.time(),
-            }
+        c_ip = _get_request_client_ip()
+        ua = request.headers.get("User-Agent", "")
+        if "FlashDrop-P2P" in ua:
+            return
+        cid = request.headers.get("X-FlashDrop-Client-Id")
+        _upsert_web_client(c_ip, ua, client_id=cid)
     except Exception:
         pass
 
@@ -178,6 +269,9 @@ def _track_mobile_client():
 def local_info():
     ip = get_local_ip()
     is_offline = (ip == "127.0.0.1")
+    ua = request.headers.get("User-Agent", "")
+    client_platform, client_label = _detect_client_platform(ua)
+    is_host = _is_host_request()
     return jsonify(
         {
             "ip": ip,
@@ -186,27 +280,201 @@ def local_info():
             "mode_label": "Wired USB / Localhost Mode" if is_offline else f"Wi-Fi LAN ({ip})",
             "app_port": APP_PORT,
             "tcp_port": TCP_PORT,
+            "host_name": _get_host_name(),
+            "is_host_device": is_host,
+            "client_ip": _get_request_client_ip(),
+            "client_platform": "mac" if is_host else client_platform,
+            "client_label": f"{_get_host_name()} (Mac Host)" if is_host else client_label,
             "settings": transfer_manager.get_settings(),
         }
     )
 
 
+@app.post("/api/network/heartbeat")
+def network_heartbeat():
+    """Registers an active browser device and returns any pending incoming web transfers/requests."""
+    data = request.get_json(silent=True) or {}
+    c_ip = _get_request_client_ip()
+    ua = request.headers.get("User-Agent", "")
+    client_id = str(data.get("client_id") or request.headers.get("X-FlashDrop-Client-Id") or "").strip()
+    custom_label = str(data.get("label") or "").strip() or None
+    custom_platform = str(data.get("platform") or "").strip() or None
+
+    if not _is_host_request():
+        _upsert_web_client(c_ip, ua, client_id=client_id or None, custom_label=custom_label, custom_platform=custom_platform)
+
+    deliveries, requests_list = _collect_incoming_for_client(client_id, c_ip)
+    return jsonify({
+        "ok": True,
+        "client_ip": c_ip,
+        "is_host_device": _is_host_request(),
+        "incoming": deliveries,
+        "file_requests": requests_list,
+    })
+
+
 @app.get("/api/network/detected-clients")
 def get_detected_clients():
-    """Returns mobile client devices detected on local Wi-Fi."""
+    """Returns connected browser/mobile devices on local Wi-Fi / Hotspot."""
     mac_ip = get_local_ip()
-    all_mac_ips = set(get_all_local_ips() + [mac_ip, "127.0.0.1"])
-    now = time.time()
-    valid_clients = []
-    for ip, data in list(RECENT_MOBILE_CLIENTS.items()):
-        if now - data["last_seen"] < 600 and ip not in all_mac_ips:
-            valid_clients.append(data)
+    caller_cid = str(request.args.get("client_id") or request.headers.get("X-FlashDrop-Client-Id") or "").strip() or None
+    valid_clients = _list_active_web_clients(exclude_client_id=caller_cid)
 
     return jsonify({
         "ok": True,
         "mac_ip": mac_ip,
+        "host_name": _get_host_name(),
+        "is_host_device": _is_host_request(),
         "clients": valid_clients,
     })
+
+
+def _collect_incoming_for_client(client_id: str, client_ip: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    keys = []
+    if client_id:
+        keys.append(client_id)
+    if client_ip:
+        keys.append(f"ip:{client_ip}")
+        keys.append(client_ip)
+    deliveries: List[Dict[str, Any]] = []
+    seen_deliv = set()
+    reqs: List[Dict[str, Any]] = []
+    seen_req = set()
+    now = time.time()
+    with _WEB_PEER_LOCK:
+        for k in keys:
+            for item in WEB_PEER_DELIVERIES.get(k, []):
+                if now - item.get("created_at", now) < 3600 and item["delivery_id"] not in seen_deliv:
+                    seen_deliv.add(item["delivery_id"])
+                    deliveries.append(dict(item))
+            for r in WEB_PEER_REQUESTS.get(k, []):
+                if now - r.get("created_at", now) < 600 and r["request_id"] not in seen_req:
+                    seen_req.add(r["request_id"])
+                    reqs.append(dict(r))
+    return deliveries, reqs
+
+
+@app.post("/api/peer/send-to-client")
+def send_to_web_client():
+    """Queues selected Outbox files for live delivery to a connected browser/iPhone/Android peer."""
+    data = request.get_json(force=True) or {}
+    target_client_id = str(data.get("target_client_id") or "").strip()
+    target_ip = str(data.get("target_ip") or "").strip()
+    sender_label = str(data.get("sender_label") or "").strip()
+    file_ids = data.get("file_ids", [])
+
+    if not file_ids:
+        return jsonify({"ok": False, "error": "Select at least one file to send."}), 400
+    if not target_client_id and not target_ip:
+        return jsonify({"ok": False, "error": "Target connected device is required."}), 400
+
+    outbox_map = {f["file_id"]: f for f in transfer_manager.list_outbox()}
+    selected = []
+    total_bytes = 0
+    for fid in file_ids:
+        fmeta = outbox_map.get(fid)
+        if fmeta and Path(fmeta["stored_path"]).is_file():
+            sz = int(fmeta.get("size") or 0)
+            total_bytes += sz
+            selected.append({
+                "file_id": fmeta["file_id"],
+                "name": fmeta["name"],
+                "size": sz,
+                "download_url": f"/download-outbox/{fmeta['file_id']}",
+            })
+
+    if not selected:
+        return jsonify({"ok": False, "error": "Selected files are no longer available in Outbox."}), 404
+
+    if not sender_label:
+        if _is_host_request():
+            sender_label = f"{_get_host_name()} (Mac Host)"
+        else:
+            _, lbl = _detect_client_platform(request.headers.get("User-Agent", ""))
+            sender_label = f"{lbl} ({_get_request_client_ip()})"
+
+    delivery = {
+        "delivery_id": f"dlv_{uuid.uuid4().hex[:10]}",
+        "sender_label": sender_label,
+        "sender_ip": _get_request_client_ip(),
+        "created_at": time.time(),
+        "files": selected,
+        "total_bytes": total_bytes,
+    }
+
+    target_keys = set()
+    if target_client_id:
+        target_keys.add(target_client_id)
+    if target_ip:
+        target_keys.add(target_ip)
+        target_keys.add(f"ip:{target_ip}")
+
+    with _WEB_PEER_LOCK:
+        for k in target_keys:
+            WEB_PEER_DELIVERIES.setdefault(k, []).append(delivery)
+
+    return jsonify({
+        "ok": True,
+        "delivery": delivery,
+        "transferred_count": len(selected),
+        "total_bytes": total_bytes,
+    })
+
+
+@app.post("/api/peer/request-from-client")
+def request_from_web_client():
+    """Sends a live file-request prompt to a connected iPhone/Android/browser peer."""
+    data = request.get_json(force=True) or {}
+    target_client_id = str(data.get("target_client_id") or "").strip()
+    target_ip = str(data.get("target_ip") or "").strip()
+    if not target_client_id and not target_ip:
+        return jsonify({"ok": False, "error": "Target device is required."}), 400
+
+    requester_label = f"{_get_host_name()} (Mac Host)" if _is_host_request() else _detect_client_platform(request.headers.get("User-Agent", ""))[1]
+    req_obj = {
+        "request_id": f"req_{uuid.uuid4().hex[:10]}",
+        "requester_label": requester_label,
+        "requester_ip": _get_request_client_ip(),
+        "created_at": time.time(),
+    }
+    target_keys = set()
+    if target_client_id:
+        target_keys.add(target_client_id)
+    if target_ip:
+        target_keys.add(target_ip)
+        target_keys.add(f"ip:{target_ip}")
+
+    with _WEB_PEER_LOCK:
+        for k in target_keys:
+            WEB_PEER_REQUESTS.setdefault(k, []).append(req_obj)
+
+    return jsonify({"ok": True, "request": req_obj})
+
+
+@app.get("/api/peer/incoming")
+def get_peer_incoming():
+    client_id = str(request.args.get("client_id") or request.headers.get("X-FlashDrop-Client-Id") or "").strip()
+    c_ip = _get_request_client_ip()
+    deliveries, reqs = _collect_incoming_for_client(client_id, c_ip)
+    return jsonify({"ok": True, "incoming": deliveries, "file_requests": reqs})
+
+
+@app.post("/api/peer/ack")
+def ack_peer_incoming():
+    data = request.get_json(silent=True) or {}
+    client_id = str(data.get("client_id") or request.headers.get("X-FlashDrop-Client-Id") or "").strip()
+    delivery_id = str(data.get("delivery_id") or "").strip()
+    request_id = str(data.get("request_id") or "").strip()
+    c_ip = _get_request_client_ip()
+    keys = [k for k in (client_id, c_ip, f"ip:{c_ip}") if k]
+
+    with _WEB_PEER_LOCK:
+        for k in keys:
+            if delivery_id and k in WEB_PEER_DELIVERIES:
+                WEB_PEER_DELIVERIES[k] = [d for d in WEB_PEER_DELIVERIES[k] if d.get("delivery_id") != delivery_id]
+            if request_id and k in WEB_PEER_REQUESTS:
+                WEB_PEER_REQUESTS[k] = [r for r in WEB_PEER_REQUESTS[k] if r.get("request_id") != request_id]
+    return jsonify({"ok": True})
 
 
 @app.post("/api/settings")
@@ -227,8 +495,13 @@ def connect_peer():
         data = {}
 
     raw_ip = str(data.get("peer_ip") or data.get("ip") or "").strip()
+    requested_type = str(data.get("peer_type") or "").strip()
+    requested_cid = str(data.get("client_id") or "").strip()
     app_port = int(data.get("app_port") or APP_PORT)
     tcp_port = int(data.get("tcp_port") or TCP_PORT)
+
+    if requested_type == "mac_host" and not raw_ip:
+        raw_ip = get_local_ip()
 
     if not raw_ip:
         return jsonify({"ok": False, "error": "Peer IP address is required."}), 400
@@ -251,54 +524,97 @@ def connect_peer():
     if not clean_ip:
         return jsonify({"ok": False, "error": "Invalid Peer IP address format."}), 400
 
-    # Test HTTP connectivity to peer
-    url = f"http://{clean_ip}:{app_port}/api/local-info"
+    my_ip = get_local_ip()
+    all_mac_ips = set(get_all_local_ips() + [my_ip, "127.0.0.1", "localhost"])
+
+    # Direct connection to Host Mac (used by iPhone/Android/remote browsers sending to Mac Inbox)
+    if requested_type == "mac_host" or clean_ip in all_mac_ips:
+        host_label = f"{_get_host_name()} (Mac Host)"
+        return jsonify({
+            "ok": True,
+            "peer_ip": my_ip,
+            "peer_type": "mac_host",
+            "peer_label": host_label,
+            "peer": {"ip": my_ip, "app_port": APP_PORT, "tcp_port": TCP_PORT},
+            "peer_info": {"ip": my_ip, "app_port": APP_PORT, "tcp_port": TCP_PORT},
+            "tcp_connected": False,
+        })
+
+    # Check if IP corresponds to an open Web/Mobile browser client (e.g. iPhone Safari)
+    matched_web_client = None
+    for c in _list_active_web_clients():
+        if (requested_cid and c.get("client_id") == requested_cid) or c.get("ip") == clean_ip:
+            matched_web_client = c
+            break
+
+    # Test HTTP connectivity to peer (for another Mac/PC running FlashDrop)
+    http_reachable = False
     peer_info = {}
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "FlashDrop-P2P"})
-        with urllib.request.urlopen(req, timeout=4.0) as response:  # noqa: S310
-            body = response.read().decode("utf-8")
-            peer_info = json.loads(body)
-            if "tcp_port" in peer_info:
-                tcp_port = int(peer_info["tcp_port"])
-            if "app_port" in peer_info:
-                app_port = int(peer_info["app_port"])
-    except Exception:
-        peer_info = {"ip": clean_ip, "app_port": app_port, "tcp_port": tcp_port}
+    if requested_type != "web_peer":
+        url = f"http://{clean_ip}:{app_port}/api/local-info"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "FlashDrop-P2P"})
+            with urllib.request.urlopen(req, timeout=2.5) as response:  # noqa: S310
+                body = response.read().decode("utf-8")
+                peer_info = json.loads(body)
+                http_reachable = True
+                if "tcp_port" in peer_info:
+                    tcp_port = int(peer_info["tcp_port"])
+                if "app_port" in peer_info:
+                    app_port = int(peer_info["app_port"])
+        except Exception:
+            peer_info = {"ip": clean_ip, "app_port": app_port, "tcp_port": tcp_port}
 
     # Best-effort reciprocal connection so remote peer registers this peer as allowed
-    try:
-        notify_url = f"http://{clean_ip}:{app_port}/api/reciprocal-connect"
-        my_ip = get_local_ip()
-        payload = json.dumps({"peer_ip": my_ip, "app_port": APP_PORT, "tcp_port": TCP_PORT}).encode("utf-8")
-        notify_req = urllib.request.Request(notify_url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "FlashDrop-P2P"})
-        urllib.request.urlopen(notify_req, timeout=2.0)  # noqa: S310
-    except Exception:
-        pass
+    if http_reachable:
+        try:
+            notify_url = f"http://{clean_ip}:{app_port}/api/reciprocal-connect"
+            payload = json.dumps({"peer_ip": my_ip, "app_port": APP_PORT, "tcp_port": TCP_PORT}).encode("utf-8")
+            notify_req = urllib.request.Request(notify_url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "FlashDrop-P2P"})
+            urllib.request.urlopen(notify_req, timeout=2.0)  # noqa: S310
+        except Exception:
+            pass
 
     # Test TCP socket connectivity
     tcp_connected = False
-    try:
-        test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        test_sock.settimeout(3.0)
-        test_sock.connect((clean_ip, tcp_port))
-        test_sock.close()
-        tcp_connected = True
-    except Exception:
-        pass
+    if requested_type != "web_peer":
+        try:
+            test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            test_sock.settimeout(2.0)
+            test_sock.connect((clean_ip, tcp_port))
+            test_sock.close()
+            tcp_connected = True
+        except Exception:
+            pass
 
-    transfer_manager.add_allowed_ip(clean_ip)
+    if tcp_connected or http_reachable:
+        transfer_manager.add_allowed_ip(clean_ip)
+        return jsonify({
+            "ok": True,
+            "peer_ip": clean_ip,
+            "peer_type": "tcp_peer",
+            "peer_label": peer_info.get("host_name") or clean_ip,
+            "peer": {"ip": clean_ip, "app_port": app_port, "tcp_port": tcp_port},
+            "peer_info": peer_info,
+            "tcp_connected": tcp_connected,
+        })
+
+    if matched_web_client:
+        return jsonify({
+            "ok": True,
+            "peer_ip": clean_ip,
+            "peer_type": "web_peer",
+            "client_id": matched_web_client.get("client_id"),
+            "peer_label": f"{matched_web_client.get('label', 'Device')} ({clean_ip})",
+            "peer": {"ip": clean_ip, "app_port": app_port, "tcp_port": tcp_port},
+            "peer_info": matched_web_client,
+            "tcp_connected": False,
+        })
+
     return jsonify({
-        "ok": True,
-        "peer_ip": clean_ip,
-        "peer": {
-            "ip": clean_ip,
-            "app_port": app_port,
-            "tcp_port": tcp_port
-        },
-        "peer_info": peer_info,
-        "tcp_connected": tcp_connected
-    })
+        "ok": False,
+        "error": f"Could not reach FlashDrop at {clean_ip}. On iPhone/Android/browser, open http://{my_ip}:{APP_PORT} or scan the QR Code to connect automatically.",
+    }), 400
 
 
 @app.post("/api/reciprocal-connect")
@@ -345,7 +661,7 @@ def upload_files():
 
 @app.post("/api/upload-to-inbox")
 def upload_to_inbox():
-    """Allows mobile devices to send files directly to Mac's Inbox with zero configuration."""
+    """Allows iPhone, Android, or any peer browser to send files directly to Mac's Inbox."""
     try:
         files = request.files.getlist("files")
     except OSError as e:
@@ -357,12 +673,16 @@ def upload_to_inbox():
         return jsonify({"ok": False, "error": "No files provided."}), 400
 
     saved = []
-    client_ip = request.remote_addr or "Mobile"
+    total_bytes = 0
+    client_ip = _get_request_client_ip()
+    _, dev_label = _detect_client_platform(request.headers.get("User-Agent", ""))
+    source_label = f"{dev_label} ({client_ip})"
+
     for idx, item in enumerate(files, start=1):
         filename = item.filename
         if not filename or not filename.strip():
             filename = f"mobile_upload_{idx}.jpg"
-        safe_name = os.path.basename(filename)
+        safe_name = os.path.basename(filename) or f"mobile_upload_{idx}.jpg"
         dest_path = INBOX_DIR / safe_name
         counter = 1
         stem = Path(safe_name).stem
@@ -371,16 +691,27 @@ def upload_to_inbox():
             dest_path = INBOX_DIR / f"{stem}_{counter}{ext}"
             counter += 1
 
+        if dest_path.resolve().parent != INBOX_DIR.resolve():
+            return jsonify({"ok": False, "error": "Invalid filename."}), 400
+
         item.save(str(dest_path))
+        fsize = dest_path.stat().st_size
+        total_bytes += fsize
         info = transfer_manager.register_imported_file(
             filename=dest_path.name,
             stored_path=dest_path,
-            size=dest_path.stat().st_size,
-            source_device=f"Mobile ({client_ip})"
+            size=fsize,
+            source_device=source_label,
         )
         saved.append(info)
 
-    return jsonify({"ok": True, "files": saved, "inbox": transfer_manager.list_inbox()})
+    return jsonify({
+        "ok": True,
+        "files": saved,
+        "transferred_count": len(saved),
+        "total_bytes": total_bytes,
+        "inbox": transfer_manager.list_inbox(),
+    })
 
 
 @app.post("/api/transfer-to-inbox")
@@ -393,29 +724,45 @@ def transfer_outbox_to_inbox():
 
     outbox_files = {f["file_id"]: f for f in transfer_manager.list_outbox()}
     transferred = []
-    client_name = f"Mobile ({request.remote_addr or 'Client'})"
+    total_bytes = 0
+    client_ip = _get_request_client_ip()
+    _, dev_label = _detect_client_platform(request.headers.get("User-Agent", ""))
+    client_name = f"{dev_label} ({client_ip})"
+
     for fid in file_ids:
         if fid in outbox_files:
             fmeta = outbox_files[fid]
             src = Path(fmeta["stored_path"])
             if src.is_file():
-                dest = INBOX_DIR / fmeta["name"]
+                safe_name = os.path.basename(fmeta["name"]) or "shared_file"
+                dest = INBOX_DIR / safe_name
                 counter = 1
-                stem = Path(fmeta["name"]).stem
-                ext = Path(fmeta["name"]).suffix
+                stem = Path(safe_name).stem
+                ext = Path(safe_name).suffix
                 while dest.exists():
                     dest = INBOX_DIR / f"{stem}_{counter}{ext}"
                     counter += 1
                 shutil.copy2(src, dest)
+                fsize = dest.stat().st_size
+                total_bytes += fsize
                 info = transfer_manager.register_imported_file(
                     filename=dest.name,
                     stored_path=dest,
-                    size=dest.stat().st_size,
+                    size=fsize,
                     source_device=client_name,
                 )
                 transferred.append(info)
 
-    return jsonify({"ok": True, "transferred": transferred, "inbox": transfer_manager.list_inbox()})
+    if not transferred:
+        return jsonify({"ok": False, "error": "Selected files are no longer available."}), 404
+
+    return jsonify({
+        "ok": True,
+        "transferred": transferred,
+        "transferred_count": len(transferred),
+        "total_bytes": total_bytes,
+        "inbox": transfer_manager.list_inbox(),
+    })
 
 
 @app.post("/api/generate-test-file")
@@ -841,16 +1188,26 @@ def usb_android_send():
     return jsonify({"ok": True, "transfer_id": transfer_id})
 
 
-@app.get("/api/usb/android/transfer-status")
-def usb_android_transfer_status():
-    transfer_id = str(request.args.get("id", "")).strip()
-    if not transfer_id:
-        return jsonify({"ok": False, "error": "Transfer ID is required."}), 400
+def _resolve_outbox_items(file_ids: list) -> list[dict]:
+    """Resolves selected Outbox file IDs to local file metadata dictionaries."""
+    outbox_files = {f["file_id"]: f for f in transfer_manager.list_outbox()}
+    items = []
+    for fid in file_ids:
+        if fid in outbox_files:
+            items.append({
+                "path": Path(outbox_files[fid]["stored_path"]),
+                "name": outbox_files[fid]["name"],
+            })
+    return items
+
+
+def _get_usb_transfer_status_response(transfer_id: str):
+    """Returns USB transfer progress and registers newly pulled files into Mac Inbox."""
     res = usb_manager.get_android_transfer_progress(transfer_id)
     if res.get("ok"):
         t = res.get("transfer", {})
         if t.get("type") == "pull":
-            # Auto-register newly pulled items into inbox
+            platform_label = "iPhone USB" if t.get("platform") == "ios" else "Android USB"
             for item in t.get("transferred", []):
                 if not item.get("_registered"):
                     try:
@@ -859,15 +1216,25 @@ def usb_android_transfer_status():
                             filename=item["name"],
                             stored_path=p,
                             size=item["size"],
-                            source_device=f"Android USB ({t.get('serial', '')})",
+                            source_device=f"{platform_label} ({t.get('serial', '')})",
                         )
                         item["_registered"] = True
                     except Exception:
                         pass
-    return jsonify(res)
+    return res
+
+
+@app.get("/api/usb/android/transfer-status")
+@app.get("/api/usb/ios/transfer-status")
+def usb_android_transfer_status():
+    transfer_id = str(request.args.get("id", "")).strip()
+    if not transfer_id:
+        return jsonify({"ok": False, "error": "Transfer ID is required."}), 400
+    return jsonify(_get_usb_transfer_status_response(transfer_id))
 
 
 @app.post("/api/usb/android/cancel")
+@app.post("/api/usb/ios/cancel")
 def usb_android_cancel():
     data = request.get_json(force=True) or {}
     transfer_id = str(data.get("transfer_id", "")).strip()
@@ -1057,6 +1424,64 @@ def usb_tetherkit_launch():
     return jsonify(res)
 
 
+@app.get("/api/usb/ios/files")
+def usb_ios_list_files():
+    """Lists files from an iPhone folder (e.g. /DCIM, /Apps, /Downloads) via USB."""
+    serial = str(request.args.get("serial", "")).strip()
+    path = str(request.args.get("path", "/DCIM")).strip() or "/DCIM"
+    res = usb_manager.list_ios_directory(serial, path)
+    return jsonify(res)
+
+
+@app.post("/api/usb/ios/pull")
+def usb_ios_pull_files():
+    """Starts pulling files or folders from the connected iPhone into Mac Inbox over USB."""
+    data = request.get_json(force=True) or {}
+    serial = str(data.get("serial", "")).strip()
+    remote_paths = data.get("remote_paths", [])
+
+    if not remote_paths:
+        return jsonify({"ok": False, "error": "No iPhone files selected to import."}), 400
+
+    if not usb_manager.find_pymobiledevice_python():
+        return jsonify({
+            "ok": False,
+            "error": "pymobiledevice3 is required to import files from iPhone over USB.",
+        }), 400
+
+    transfer_id = usb_manager.start_ios_pull_transfer(serial, remote_paths, INBOX_DIR)
+    return jsonify({
+        "ok": True,
+        "transfer_id": transfer_id,
+        "message": f"Started importing {len(remote_paths)} item(s) from iPhone.",
+    })
+
+
+@app.post("/api/usb/ios/push")
+def usb_ios_push():
+    """Pushes selected Outbox files directly to a connected iPhone folder over USB."""
+    data = request.get_json(force=True) or {}
+    serial = str(data.get("serial", "")).strip()
+    file_ids = data.get("file_ids", [])
+    target_dir = str(data.get("target_dir", "/Downloads")).strip() or "/Downloads"
+
+    if not file_ids:
+        return jsonify({"ok": False, "error": "No files selected to send."}), 400
+
+    file_items = _resolve_outbox_items(file_ids)
+    if not file_items:
+        return jsonify({"ok": False, "error": "Selected files are no longer available in Outbox."}), 404
+
+    if not usb_manager.find_pymobiledevice_python():
+        return jsonify({
+            "ok": False,
+            "error": "pymobiledevice3 is required for direct iPhone USB push.",
+        }), 400
+
+    transfer_id = usb_manager.start_ios_push_transfer(serial, file_items, target_dir)
+    return jsonify({"ok": True, "transfer_id": transfer_id})
+
+
 @app.post("/api/usb/ios/send")
 def usb_ios_send():
     """Transfers or triggers direct sharing to iPhone."""
@@ -1068,11 +1493,8 @@ def usb_ios_send():
     if not file_ids:
         return jsonify({"ok": False, "error": "No files selected to share."}), 400
 
-    outbox_files = {f["file_id"]: f for f in transfer_manager.list_outbox()}
-    file_paths = []
-    for fid in file_ids:
-        if fid in outbox_files:
-            file_paths.append(Path(outbox_files[fid]["stored_path"]))
+    file_items = _resolve_outbox_items(file_ids)
+    file_paths = [item["path"] for item in file_items]
 
     if not file_paths:
         return jsonify({"ok": False, "error": "Selected files are no longer in Outbox."}), 404

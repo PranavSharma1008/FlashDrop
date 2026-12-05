@@ -9,6 +9,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -46,6 +47,9 @@ class USBManager:
         self._manually_disconnected: bool = False
         self._android_transfers: Dict[str, Dict[str, Any]] = {}
         self._android_transfers_lock = threading.Lock()
+        self._cached_pymobile_python: Optional[str] = None
+        self._ios_device_info_cache: Dict[str, Dict[str, Any]] = {}
+        self._ios_device_info_cache_time: Dict[str, float] = {}
 
         # Register cleanup on process exit
         try:
@@ -314,6 +318,8 @@ class USBManager:
                 "ok": True,
                 "transfer": {
                     "transfer_id": t["transfer_id"],
+                    "serial": t.get("serial", ""),
+                    "platform": t.get("platform", "android"),
                     "status": t["status"],
                     "type": t.get("type", "push"),
                     "total_files": t["total_files"],
@@ -343,6 +349,7 @@ class USBManager:
             serial = t.get("serial", "")
             dest_path = t.get("_dest_path", "")
             is_pull = t.get("type") == "pull"
+            t_platform = t.get("platform", "android")
             if proc:
                 try:
                     proc.terminate()
@@ -358,7 +365,7 @@ class USBManager:
                         p.unlink(missing_ok=True)
                 except Exception:
                     pass
-            elif serial:
+            elif serial and t_platform == "android":
                 adb = self.find_adb_path()
                 if adb:
                     try:
@@ -1136,8 +1143,10 @@ class USBManager:
                 subprocess.run(["networksetup", "-setsecurewebproxy", svc, "127.0.0.1", str(port)], capture_output=True, timeout=1.5, check=False)
                 subprocess.run(["networksetup", "-setsecurewebproxystate", svc, "on"], capture_output=True, timeout=1.5, check=False)
 
-                # 3. Ensure SOCKS proxy is OFF so Chromium resolves DNS remotely via HTTP/HTTPS proxy
-                subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
+                # 3. Ensure SOCKS proxy is OFF only if currently enabled so Chromium resolves DNS remotely
+                res_socks = subprocess.run(["networksetup", "-getsocksfirewallproxy", svc], capture_output=True, text=True, timeout=1.5, check=False)
+                if "Enabled: Yes" in res_socks.stdout:
+                    subprocess.run(["networksetup", "-setsocksfirewallproxystate", svc, "off"], capture_output=True, timeout=1.5, check=False)
 
                 # 4. Proxy Auto-Config (PAC) (Automatic URL routing and local domain bypass)
                 subprocess.run(["networksetup", "-setautoproxyurl", svc, pac_url], capture_output=True, timeout=1.5, check=False)
@@ -1185,19 +1194,34 @@ class USBManager:
         return bool(success_flags)
 
     def disable_macos_proxies(self) -> bool:
-        """Disables system SOCKS5, HTTP, HTTPS, and PAC proxies on macOS network services."""
-        services = list(set(self.get_macos_network_services()) | {"Wi-Fi", "USB 10/100 LAN", "iPhone USB"})
-        services = [s for s in services if s and "FlashDrop" not in s]
+        """Disables FlashDrop's system SOCKS5, HTTP, HTTPS, and PAC proxies only where actually enabled."""
+        services = [s for s in self.get_macos_network_services() if s and "FlashDrop" not in s]
+
+        proxy_checks = (
+            ("-getsocksfirewallproxy", "-setsocksfirewallproxystate"),
+            ("-getwebproxy", "-setwebproxystate"),
+            ("-getsecurewebproxy", "-setsecurewebproxystate"),
+            ("-getautoproxyurl", "-setautoproxystate"),
+        )
 
         def _disable_svc(svc: str):
-            for cmd in (
-                ["networksetup", "-setsocksfirewallproxystate", svc, "off"],
-                ["networksetup", "-setwebproxystate", svc, "off"],
-                ["networksetup", "-setsecurewebproxystate", svc, "off"],
-                ["networksetup", "-setautoproxystate", svc, "off"],
-            ):
+            for get_flag, set_flag in proxy_checks:
                 try:
-                    subprocess.run(cmd, capture_output=True, timeout=1.5, check=False)
+                    res = subprocess.run(
+                        ["networksetup", get_flag, svc],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                        check=False,
+                    )
+                    out = res.stdout or ""
+                    if "Enabled: Yes" in out and ("127.0.0.1" in out or str(self.PROXY_PORT) in out):
+                        subprocess.run(
+                            ["networksetup", set_flag, svc, "off"],
+                            capture_output=True,
+                            timeout=1.5,
+                            check=False,
+                        )
                 except Exception:
                     pass
 
@@ -1821,17 +1845,20 @@ class USBManager:
     def get_tethering_status(self) -> Dict[str, Any]:
         """Detects whether mobile USB tethered internet is active on macOS and returns interface details."""
         try:
-            # 1. Query networksetup hardware ports (fast timeout 2s)
-            hw_res = subprocess.run(["networksetup", "-listallhardwareports"], capture_output=True, text=True, timeout=2, check=False)
+            # 1. Query networksetup hardware ports (non-fatal if slow)
             hw_map = {}
-            cur_port = None
-            for line in hw_res.stdout.splitlines():
-                if line.startswith("Hardware Port:"):
-                    cur_port = line.split(":", 1)[1].strip()
-                elif line.startswith("Device:") and cur_port:
-                    dev = line.split(":", 1)[1].strip()
-                    hw_map[dev] = cur_port
-                    cur_port = None
+            try:
+                hw_res = subprocess.run(["networksetup", "-listallhardwareports"], capture_output=True, text=True, timeout=2, check=False)
+                cur_port = None
+                for line in hw_res.stdout.splitlines():
+                    if line.startswith("Hardware Port:"):
+                        cur_port = line.split(":", 1)[1].strip()
+                    elif line.startswith("Device:") and cur_port:
+                        dev = line.split(":", 1)[1].strip()
+                        hw_map[dev] = cur_port
+                        cur_port = None
+            except Exception:
+                pass
 
             # 2. Query ifconfig (fast timeout 2s)
             ifconfig_res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=2, check=False)
@@ -2137,7 +2164,9 @@ class USBManager:
                 for d in dev_list:
                     props = d.get("Properties", {})
                     serial = props.get("SerialNumber", str(d.get("DeviceID", "")))
-                    conn_type = props.get("ConnectionType", "USB")
+                    conn_type = str(props.get("ConnectionType", "USB"))
+                    if conn_type.lower() != "usb":
+                        continue
                     prod_id = props.get("ProductID", 0)
 
                     devices.append({
@@ -2214,8 +2243,15 @@ class USBManager:
                 name = device_props.get("name") or hardware.get("marketingName") or "Apple Device"
                 model = hardware.get("marketingName") or hardware.get("productType") or "iPhone"
 
-                # Check if connected
-                connection_state = d.get("connectionProperties", {}).get("transportType", "usb")
+                # Only include CoreDevice entries that actually have an active transport / tunnel
+                conn_props = d.get("connectionProperties", {})
+                tunnel_state = str(conn_props.get("tunnelState", "")).lower()
+                transport_type = str(conn_props.get("transportType", "")).lower()
+                if tunnel_state == "unavailable" and not transport_type:
+                    continue
+                if transport_type and transport_type not in ("wired", "usb"):
+                    continue
+                connection_state = transport_type or "usb"
 
                 devices.append({
                     "serial": serial,
@@ -2275,11 +2311,88 @@ class USBManager:
 
         return interfaces
 
+    def find_pymobiledevice_python(self) -> Optional[str]:
+        """Finds a Python interpreter that has pymobiledevice3 installed."""
+        if self._cached_pymobile_python and os.path.exists(self._cached_pymobile_python):
+            return self._cached_pymobile_python
+
+        candidates: List[Optional[str]] = [sys.executable]
+
+        cli_path = shutil.which("pymobiledevice3")
+        if cli_path and os.path.isfile(cli_path):
+            try:
+                with open(cli_path, "r", encoding="utf-8", errors="ignore") as f:
+                    first_line = f.readline().strip()
+                if first_line.startswith("#!"):
+                    shebang_py = first_line[2:].strip().split()[0]
+                    candidates.append(shebang_py)
+            except Exception:
+                pass
+
+        candidates.extend([
+            "/usr/local/bin/python3",
+            "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+            "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
+            "/opt/homebrew/bin/python3",
+            shutil.which("python3"),
+        ])
+
+        seen = set()
+        for py in candidates:
+            if not py or py in seen or not os.path.exists(py):
+                continue
+            seen.add(py)
+            try:
+                res = subprocess.run(
+                    [py, "-c", "import pymobiledevice3"],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    self._cached_pymobile_python = py
+                    return py
+            except Exception:
+                continue
+        return None
+
+    def _get_ios_worker_path(self) -> Path:
+        return Path(__file__).resolve().parent / "ios_usb_worker.py"
+
+    def _get_ios_device_info(self, serial: str) -> Dict[str, Any]:
+        """Fetches iPhone display name, model, and iOS version via pymobiledevice3 with short caching."""
+        now = time.time()
+        cached = self._ios_device_info_cache.get(serial)
+        cached_at = self._ios_device_info_cache_time.get(serial, 0.0)
+        if cached and (now - cached_at) < 30.0:
+            return cached
+
+        py = self.find_pymobiledevice_python()
+        worker = self._get_ios_worker_path()
+        if not py or not worker.exists():
+            return {}
+
+        try:
+            cmd = [py, str(worker), "device-info"]
+            if serial and serial != "iphone-usb-tether":
+                cmd.extend(["--udid", serial])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=4, check=False)
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout.strip().splitlines()[-1])
+                if data.get("ok"):
+                    self._ios_device_info_cache[serial] = data
+                    self._ios_device_info_cache_time[serial] = now
+                    return data
+        except Exception as e:
+            logger.debug("iOS device-info query failed: %s", e)
+        return {}
+
     def get_ios_devices(self) -> List[Dict[str, Any]]:
         """Scans for connected iPhones/iPads using usbmuxd, devicectl, and USB network interfaces."""
         devicectl_devs = {d["serial"]: d for d in self._query_devicectl() if d.get("serial")}
         usbmuxd_devs = self._query_usbmuxd()
         net_ifaces = self.get_ios_usb_network_interfaces()
+        ios_usb_ready = bool(self.find_pymobiledevice_python())
 
         iphone_hotspot = next((iface for iface in net_ifaces if iface.get("is_iphone_hotspot")), None)
 
@@ -2293,18 +2406,22 @@ class USBManager:
             seen_serials.add(serial)
 
             dc_info = devicectl_devs.get(serial, {})
-            name = dc_info.get("name") or "iPhone (USB Connected)"
-            model = dc_info.get("model") or "Apple iPhone"
+            pm_info = {} if dc_info.get("name") else self._get_ios_device_info(serial)
+            name = dc_info.get("name") or pm_info.get("name") or "iPhone (USB Connected)"
+            model = dc_info.get("model") or pm_info.get("model") or "Apple iPhone"
+            os_version = dc_info.get("os_version") or pm_info.get("os_version") or ""
 
             combined.append({
                 "serial": serial,
                 "platform": "ios",
                 "name": name,
                 "model": model,
+                "os_version": os_version,
                 "state": "ready",
                 "status_text": "Connected via USB",
                 "connection_type": "usb",
                 "usb_network": iphone_hotspot,
+                "usb_file_transfer_ready": ios_usb_ready,
             })
 
         # Add any devicectl devices that weren't caught in usbmuxd
@@ -2316,10 +2433,12 @@ class USBManager:
                     "platform": "ios",
                     "name": dc_dev.get("name", "Apple iPhone"),
                     "model": dc_dev.get("model", "Apple iPhone"),
+                    "os_version": dc_dev.get("os_version", ""),
                     "state": "ready",
                     "status_text": "Connected via USB / CoreDevice",
                     "connection_type": dc_dev.get("connection_type", "usb"),
                     "usb_network": iphone_hotspot,
+                    "usb_file_transfer_ready": ios_usb_ready,
                 })
 
         # If a dedicated iPhone USB Hotspot interface is active but usbmuxd had 0 devices
@@ -2333,9 +2452,308 @@ class USBManager:
                 "status_text": f"Direct USB Link Active (IP: {iphone_hotspot.get('iphone_ip')})",
                 "connection_type": "usb",
                 "usb_network": iphone_hotspot,
+                "usb_file_transfer_ready": ios_usb_ready,
             })
 
         return combined
+
+    def list_ios_directory(
+        self,
+        serial: str,
+        remote_path: str = "/DCIM",
+    ) -> Dict[str, Any]:
+        """Lists files and folders on a connected iPhone over USB (AFC media & App Documents)."""
+        py = self.find_pymobiledevice_python()
+        worker = self._get_ios_worker_path()
+        if not py or not worker.exists():
+            return {
+                "ok": False,
+                "error": "pymobiledevice3 is not available on this Mac. Install it with 'pip install pymobiledevice3' to browse iPhone storage over USB.",
+            }
+
+        target_path = (remote_path or "/DCIM").strip() or "/DCIM"
+        cmd = [py, str(worker), "list", "--path", target_path]
+        if serial and serial != "iphone-usb-tether":
+            cmd.extend(["--udid", serial])
+
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+            lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+            if lines:
+                data = json.loads(lines[-1])
+                if data.get("ok"):
+                    return data
+                err_msg = data.get("error") or res.stderr.strip() or f"Cannot access {target_path} on iPhone."
+                return {"ok": False, "error": self._format_ios_usb_error(err_msg)}
+            err_msg = res.stderr.strip() or f"Cannot access {target_path} on iPhone."
+            return {"ok": False, "error": self._format_ios_usb_error(err_msg)}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "Timed out reading iPhone storage. Unlock your iPhone and tap 'Trust This Computer'."}
+        except Exception as e:
+            return {"ok": False, "error": self._format_ios_usb_error(str(e))}
+
+    def _format_ios_usb_error(self, err_msg: str) -> str:
+        low = err_msg.lower()
+        if "pairing" in low or "trust" in low or "invalidhostid" in low or "passwordprotected" in low:
+            return "iPhone is locked or not trusted yet. Unlock your iPhone, tap 'Trust This Computer', and retry."
+        if "nodeviceconnected" in low or "muxerror" in low or "device not found" in low or "no device matching" in low:
+            return "iPhone is not connected over USB. Plug in the USB cable, unlock your iPhone, and tap 'Trust This Computer'."
+        return err_msg
+
+    def start_ios_pull_transfer(
+        self,
+        serial: str,
+        remote_items: List[Any],
+        destination_dir: Path,
+    ) -> str:
+        """Starts an asynchronous USB file transfer pulling files/folders from iPhone to Mac Inbox."""
+        transfer_id = f"ios_pull_{int(time.time())}_{os.urandom(3).hex()}"
+        destination_dir.mkdir(parents=True, exist_ok=True)
+
+        items_normalized = []
+        total_bytes = 0
+        for item in remote_items:
+            if isinstance(item, dict):
+                rpath = str(item.get("path") or "")
+                rname = str(item.get("name") or os.path.basename(rpath))
+                rsize = int(item.get("size") or 0)
+            else:
+                rpath = str(item).strip()
+                rname = os.path.basename(rpath)
+                rsize = 0
+            if not rpath:
+                continue
+            total_bytes += rsize
+            items_normalized.append({"path": rpath, "name": rname, "size": rsize})
+
+        t_state = {
+            "transfer_id": transfer_id,
+            "serial": serial,
+            "platform": "ios",
+            "type": "pull",
+            "target_dir": str(destination_dir),
+            "status": "running",
+            "total_files": len(items_normalized),
+            "transferred_count": 0,
+            "failed_count": 0,
+            "current_file_index": 1,
+            "current_file_name": items_normalized[0]["name"] if items_normalized else "",
+            "bytes_transferred": 0,
+            "total_bytes": total_bytes,
+            "speed_mbps": 0.0,
+            "eta_seconds": 0,
+            "pct": 0.0,
+            "transferred": [],
+            "failed": [],
+            "error": None,
+            "cancelled": False,
+            "start_time": time.time(),
+            "_proc": None,
+            "_dest_path": "",
+        }
+
+        with self._android_transfers_lock:
+            self._android_transfers[transfer_id] = t_state
+
+        thread = threading.Thread(
+            target=self._run_ios_worker_transfer,
+            args=(transfer_id, "pull", serial, items_normalized, str(destination_dir)),
+            daemon=True,
+        )
+        thread.start()
+        return transfer_id
+
+    def start_ios_push_transfer(
+        self,
+        serial: str,
+        file_items: Any,
+        target_dir: str = "/Downloads",
+    ) -> str:
+        """Starts an asynchronous USB file transfer pushing Outbox files from Mac to iPhone."""
+        transfer_id = f"ios_push_{int(time.time())}_{os.urandom(3).hex()}"
+        target_dir = (target_dir or "/Downloads").strip() or "/Downloads"
+
+        items_normalized = []
+        total_bytes = 0
+        for item in file_items:
+            if isinstance(item, dict):
+                fpath = Path(item["path"])
+                dest_name = str(item.get("name") or fpath.name)
+            else:
+                fpath = Path(item)
+                dest_name = fpath.name
+            fsize = fpath.stat().st_size if fpath.exists() and fpath.is_file() else 0
+            total_bytes += fsize
+            items_normalized.append({"path": str(fpath), "name": dest_name, "size": fsize})
+
+        t_state = {
+            "transfer_id": transfer_id,
+            "serial": serial,
+            "platform": "ios",
+            "type": "push",
+            "target_dir": target_dir,
+            "status": "running",
+            "total_files": len(items_normalized),
+            "transferred_count": 0,
+            "failed_count": 0,
+            "current_file_index": 1,
+            "current_file_name": items_normalized[0]["name"] if items_normalized else "",
+            "bytes_transferred": 0,
+            "total_bytes": total_bytes,
+            "speed_mbps": 0.0,
+            "eta_seconds": 0,
+            "pct": 0.0,
+            "transferred": [],
+            "failed": [],
+            "error": None,
+            "cancelled": False,
+            "start_time": time.time(),
+            "_proc": None,
+            "_dest_path": "",
+        }
+
+        with self._android_transfers_lock:
+            self._android_transfers[transfer_id] = t_state
+
+        thread = threading.Thread(
+            target=self._run_ios_worker_transfer,
+            args=(transfer_id, "push", serial, items_normalized, target_dir),
+            daemon=True,
+        )
+        thread.start()
+        return transfer_id
+
+    def _run_ios_worker_transfer(
+        self,
+        transfer_id: str,
+        mode: str,
+        serial: str,
+        items: List[Dict[str, Any]],
+        destination_or_target: str,
+    ) -> None:
+        py = self.find_pymobiledevice_python()
+        worker = self._get_ios_worker_path()
+        if not py or not worker.exists():
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["status"] = "failed"
+                    t["error"] = "pymobiledevice3 is not available on this Mac."
+            return
+
+        cmd = [py, str(worker), mode]
+        if serial and serial != "iphone-usb-tether":
+            cmd.extend(["--udid", serial])
+        if mode == "pull":
+            cmd.extend(["--dest", destination_or_target])
+        else:
+            cmd.extend(["--target", destination_or_target])
+        cmd.extend(["--items", json.dumps(items)])
+
+        start_time = time.time()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t:
+                    t["_proc"] = proc
+
+            if proc.stdout:
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if not t or t.get("cancelled"):
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
+                            return
+                    try:
+                        evt = json.loads(line)
+                    except Exception:
+                        continue
+
+                    etype = evt.get("event")
+                    now = time.time()
+                    elapsed = max(now - start_time, 0.05)
+
+                    with self._android_transfers_lock:
+                        t = self._android_transfers.get(transfer_id)
+                        if not t or t.get("cancelled"):
+                            return
+
+                        if etype == "start":
+                            t["total_files"] = int(evt.get("total_files") or t["total_files"])
+                            t["total_bytes"] = int(evt.get("total_bytes") or t["total_bytes"])
+                        elif etype == "file_start":
+                            t["current_file_index"] = int(evt.get("index") or 1)
+                            t["total_files"] = int(evt.get("total_files") or t["total_files"])
+                            t["current_file_name"] = evt.get("name") or ""
+                            t["_dest_path"] = evt.get("dest_path") or ""
+                        elif etype == "progress":
+                            b_done = int(evt.get("bytes_transferred") or 0)
+                            b_tot = max(int(evt.get("total_bytes") or t["total_bytes"]), 1)
+                            speed_bps = b_done / elapsed
+                            t["bytes_transferred"] = b_done
+                            t["speed_mbps"] = round(speed_bps / (1024 * 1024), 1)
+                            t["eta_seconds"] = int(max(b_tot - b_done, 0) / speed_bps) if speed_bps > 0 else 0
+                            t["pct"] = round(min(99.0, (b_done / b_tot) * 100.0), 1)
+                        elif etype == "file_done":
+                            t["transferred_count"] += 1
+                            t["bytes_transferred"] = int(evt.get("bytes_transferred") or t["bytes_transferred"])
+                            b_tot = max(t["total_bytes"], 1)
+                            t["pct"] = round(min(99.0, (t["bytes_transferred"] / b_tot) * 100.0), 1)
+                            entry = {
+                                "name": evt.get("name", ""),
+                                "size": int(evt.get("size") or 0),
+                                "remote_path": evt.get("remote_path", ""),
+                            }
+                            if evt.get("stored_path"):
+                                entry["stored_path"] = evt["stored_path"]
+                            t["transferred"].append(entry)
+                        elif etype == "file_error":
+                            t["failed_count"] += 1
+                            t["failed"].append({
+                                "file": evt.get("file", ""),
+                                "error": self._format_ios_usb_error(evt.get("error", "Transfer error")),
+                            })
+                        elif etype == "error":
+                            t["error"] = self._format_ios_usb_error(evt.get("error", "iPhone USB error"))
+
+            _, stderr = proc.communicate()
+            elapsed = max(time.time() - start_time, 0.001)
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if not t or t.get("cancelled"):
+                    return
+                bytes_done = t.get("bytes_transferred", 0)
+                t["speed_mbps"] = round((bytes_done / (1024 * 1024)) / elapsed, 1)
+                if t["transferred_count"] > 0:
+                    t["status"] = "completed"
+                    t["pct"] = 100.0
+                elif t.get("total_files", 0) == 0 and not t.get("error") and proc.returncode == 0:
+                    t["status"] = "failed"
+                    t["error"] = "No files found inside selected iPhone folder(s)."
+                else:
+                    t["status"] = "failed"
+                    if not t.get("error"):
+                        raw_err = (t["failed"][0]["error"] if t["failed"] else "") or (stderr or "").strip() or "iPhone USB transfer failed."
+                        t["error"] = self._format_ios_usb_error(raw_err)
+        except Exception as e:
+            with self._android_transfers_lock:
+                t = self._android_transfers.get(transfer_id)
+                if t and not t.get("cancelled"):
+                    t["status"] = "failed"
+                    t["error"] = self._format_ios_usb_error(str(e))
 
     def share_files_to_iphone(
         self,
@@ -2402,6 +2820,7 @@ class USBManager:
             "ok": True,
             "adb_available": bool(adb_path),
             "adb_path": adb_path or "",
+            "ios_usb_available": bool(self.find_pymobiledevice_python()),
             "scrcpy_available": self.is_scrcpy_available(),
             "android_devices": android_devs,
             "ios_devices": ios_devs,
